@@ -21,7 +21,7 @@ from pathlib import Path
 def cmd_analyze(args):
     """Analyze a captured .cfile"""
     from detect import detect_edges, parabolic_refine
-    from analyze import compute_delays, generate_report
+    from analyze import match_edges, generate_report
 
     input_path = Path(args.input)
     if not input_path.exists():
@@ -77,9 +77,10 @@ def cmd_analyze(args):
     times_a = parabolic_refine(chan_a, edges_a)
     times_b = parabolic_refine(chan_b, edges_b)
 
-    # Compute delays
-    print("Computing delays...")
-    delays = compute_delays(times_a, times_b, args.sample_rate)
+    # Match edges and compute delays
+    print("Matching edges...")
+    matched_a, matched_b, delays = match_edges(times_a, times_b, args.sample_rate)
+    print(f"  Matched {len(delays)} edge pairs")
 
     # Generate report
     output_dir = Path(args.output) if args.output else input_path.parent / f"{input_path.stem}_results"
