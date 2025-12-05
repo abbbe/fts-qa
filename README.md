@@ -16,7 +16,7 @@ We will use an SDR will capture these pulses in real time,
   * Two channels at 100MSps (total, theoretical)
   * 1-250MHz bandwidth
   * GPSDO 0.01ppm
-  * Can interconnect two units to share clocks
+  * MIMO cable (https://kb.ettus.com/Synchronization_and_MIMO_Capability_with_USRP_Devices)
 * Python on Linux will capture the data stream
   * The receiver is AC-coupled, will see raising and falling edges as positive / negative pulses
   * Detect peaks, store 5 samples prior to the peak (includig the peak)
