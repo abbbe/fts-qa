@@ -47,32 +47,37 @@ Capturing 10,000,000 samples...
   10,000,000 / 10,000,000 (100%)
 Saved 10,000,000 samples to data/test6-mimo.cfile
 Done.
-(.venv) abb@minishuttle:~/fts-qa$ 
-(.venv) abb@minishuttle:~/fts-qa$ python3 src/cli.py analyze data/test6-mimo.cfile 
+
+abb@minishuttle:~/fts-qa$ python3 src/cli.py analyze data/test6-mimo.cfile
 Loading data/test6-mimo.cfile...
-Loaded 10,000,000 samples (1.00 seconds)
+Skipped first 0.1s (1,000,000 samples)
+Loaded 9,000,000 samples (0.90 seconds)
 
 Signal statistics:
-  Channel A: min=-0.803, max=0.797, mean=-0.000, std=0.060
-  Channel B: min=-0.788, max=0.788, mean=-0.000, std=0.057
-Detecting edges...
-  Channel A: 2000 rising, 2000 falling
-  Channel B: 2000 rising, 2000 falling
-Refining edge timing...
+  Channel A: min=-0.795, max=0.794, mean=-0.000, std=0.060
+  Channel B: min=-0.784, max=0.783, mean=-0.000, std=0.057
+Detecting edges (threshold crossing, threshold=0.4, min_distance=2000)...
+  Channel A: 1800 rising, 1800 falling
+  Channel B: 1800 rising, 1800 falling
 Matching edges...
-  Matched 2000 edge pairs
+  Matched 1800 edge pairs
+
+Period analysis...
+  Channel A: Period: 500.000 ± 0.000 µs (2000.000001 Hz, +0.0 ppm)
+  Channel B: Period: 500.000 ± 0.000 µs (2000.000000 Hz, +0.0 ppm)
+  Frequency skew: -0.000 ppm (-0.1 ns/s drift)
 
 Generating report in data/test6-mimo_results...
-Jitter Statistics (n=2000)
-  Mean:   +0.250 ns
-  Std:    4.994 ns
-  Min:    +0.000 ns
-  Max:    +100.000 ns
-  P50:    +0.000 ns
-  P95:    +0.000 ns
-  P99:    +0.000 ns
-  Phase mean: +0.0002°
-  Phase std:  0.0036°
+Jitter Statistics (n=1800)
+  Mean:   +1.585 ns
+  Std:    0.111 ns
+  Min:    +1.252 ns
+  Max:    +1.935 ns
+  P50:    +1.586 ns
+  P95:    +1.773 ns
+  P99:    +1.831 ns
+  Phase mean: +0.0011°
+  Phase std:  0.0001°
 
 Done. Results saved to data/test6-mimo_results/
 ```
@@ -120,40 +125,40 @@ Capturing 10,000,000 samples...
   10,000,000 / 10,000,000 (100%)
 Saved 10,000,000 samples to data/test6-no-mimo.cfile
 Done.
-(.venv) abb@minishuttle:~/fts-qa$ 
-(.venv) abb@minishuttle:~/fts-qa$ 
-(.venv) abb@minishuttle:~/fts-qa$ python3 src/cli.py analyze data/test6-no-mimo.cfile 
+
+abb@minishuttle:~/fts-qa$ python3 src/cli.py analyze data/test6-no-mimo.cfile
 Loading data/test6-no-mimo.cfile...
-Loaded 10,000,000 samples (1.00 seconds)
+Skipped first 0.1s (1,000,000 samples)
+Loaded 9,000,000 samples (0.90 seconds)
 
 Signal statistics:
-  Channel A: min=-0.805, max=0.799, mean=-0.000, std=0.060
+  Channel A: min=-0.802, max=0.799, mean=-0.000, std=0.060
   Channel B: min=-0.790, max=0.788, mean=-0.000, std=0.057
-Detecting edges...
-  Channel A: 2000 rising, 2000 falling
-  Channel B: 2000 rising, 2000 falling
-Refining edge timing...
+Detecting edges (threshold crossing, threshold=0.4, min_distance=2000)...
+  Channel A: 1800 rising, 1800 falling
+  Channel B: 1800 rising, 1800 falling
 Matching edges...
-  Matched 2000 edge pairs
+  Matched 1800 edge pairs
+
+Period analysis...
+  Channel A: Period: 500.000 ± 0.000 µs (1999.999279 Hz, -0.4 ppm)
+  Channel B: Period: 500.000 ± 0.000 µs (1999.999276 Hz, -0.4 ppm)
+  Frequency skew: -0.002 ppm (-1.6 ns/s drift)
 
 Generating report in data/test6-no-mimo_results...
-Jitter Statistics (n=2000)
-  Mean:   +2.200 ns
-  Std:    14.668 ns
-  Min:    +0.000 ns
-  Max:    +100.000 ns
-  P50:    +0.000 ns
-  P95:    +0.000 ns
-  P99:    +100.000 ns
-  Phase mean: +0.0016°
-  Phase std:  0.0106°
+Jitter Statistics (n=1800)
+  Mean:   +1.460 ns
+  Std:    0.468 ns
+  Min:    +0.502 ns
+  Max:    +2.470 ns
+  P50:    +1.447 ns
+  P95:    +2.163 ns
+  P99:    +2.287 ns
+  Phase mean: +0.0011°
+  Phase std:  0.0003°
 
 Done. Results saved to data/test6-no-mimo_results/
 ```
 
 ## Analysis
 
-Both have 100ns outliers, which means edge detection is not working correctly.
-The problem is more pronounced without clock synchromization, probably because of clock drift.
-
-To be fixed ...

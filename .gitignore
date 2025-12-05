@@ -3,3 +3,5 @@ misc
 **/__pycache__
 .venv
 **/.ipynb_checkpoints
+capture_dir
+data

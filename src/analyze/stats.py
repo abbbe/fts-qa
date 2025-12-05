@@ -124,3 +124,100 @@ def compute_running_stats(
         stds[i] = np.std(window)
 
     return means, stds
+
+
+@dataclass
+class PeriodStats:
+    """Container for period/frequency statistics."""
+    count: int
+    mean_us: float      # Mean period in microseconds
+    std_us: float       # Std of period
+    freq_hz: float      # Derived frequency
+    freq_ppm_error: float  # Error from nominal in PPM
+
+    def __str__(self) -> str:
+        return (
+            f"Period: {self.mean_us:.3f} ± {self.std_us:.3f} µs "
+            f"({self.freq_hz:.6f} Hz, {self.freq_ppm_error:+.1f} ppm)"
+        )
+
+
+def compute_periods(
+    edge_times: np.ndarray,
+    sample_rate: float,
+) -> np.ndarray:
+    """
+    Compute periods between consecutive edges.
+
+    Args:
+        edge_times: Edge times in samples
+        sample_rate: Sample rate in Hz
+
+    Returns:
+        Array of periods in seconds
+    """
+    if len(edge_times) < 2:
+        return np.array([])
+    return np.diff(edge_times) / sample_rate
+
+
+def compute_period_stats(
+    periods_seconds: np.ndarray,
+    nominal_freq: float = 2000.0,
+) -> PeriodStats:
+    """
+    Compute period statistics.
+
+    Args:
+        periods_seconds: Array of periods in seconds
+        nominal_freq: Expected frequency in Hz
+
+    Returns:
+        PeriodStats dataclass
+    """
+    periods_us = periods_seconds * 1e6
+    mean_period = np.mean(periods_seconds)
+    measured_freq = 1.0 / mean_period
+    nominal_period = 1.0 / nominal_freq
+    freq_error_ppm = (mean_period - nominal_period) / nominal_period * 1e6
+
+    return PeriodStats(
+        count=len(periods_seconds),
+        mean_us=float(np.mean(periods_us)),
+        std_us=float(np.std(periods_us)),
+        freq_hz=float(measured_freq),
+        freq_ppm_error=float(-freq_error_ppm),  # Negative because longer period = lower freq
+    )
+
+
+def compute_frequency_skew(
+    periods_a: np.ndarray,
+    periods_b: np.ndarray,
+) -> tuple[float, float]:
+    """
+    Compute frequency skew between two channels.
+
+    Args:
+        periods_a: Periods from channel A in seconds
+        periods_b: Periods from channel B in seconds
+
+    Returns:
+        Tuple of (skew_ppm, skew_ns_per_second)
+        - skew_ppm: Frequency difference in PPM (B relative to A)
+        - skew_ns_per_second: Drift rate in nanoseconds per second
+    """
+    n = min(len(periods_a), len(periods_b))
+    if n == 0:
+        return 0.0, 0.0
+
+    mean_a = np.mean(periods_a[:n])
+    mean_b = np.mean(periods_b[:n])
+
+    # Skew in PPM (positive = B is faster)
+    skew_ppm = (mean_a - mean_b) / mean_a * 1e6
+
+    # Drift rate: how much delay accumulates per second
+    # If B is faster by X ppm, delay decreases by X ns per second
+    skew_ns_per_sec = skew_ppm * 1000  # 1 ppm = 1 ns per ms = 1000 ns per s
+
+    return float(skew_ppm), float(skew_ns_per_sec)

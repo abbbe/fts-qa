@@ -1,0 +1,35 @@
+{
+  "count": 1800,
+  "mean_ns": 1.4597139891492992,
+  "std_ns": 0.467951360292434,
+  "min_ns": 0.5017348565161228,
+  "max_ns": 2.4697606451809406,
+  "p50_ns": 1.4471198024693877,
+  "p95_ns": 2.1628437226172537,
+  "p99_ns": 2.287245907704346,
+  "phase_mean_deg": 0.0010509940721874953,
+  "phase_std_deg": 0.00033692497941055244,
+  "metadata": {
+    "input_file": "data/test2-no-mimo.cfile",
+    "edge_type": "falling",
+    "threshold": 0.4,
+    "min_distance": 2000,
+    "detection_method": "threshold-crossing",
+    "period_stats_a": {
+      "mean_us": 500.0001801421846,
+      "std_us": 0.0004345930478378302,
+      "freq_hz": 1999.9992794315212,
+      "freq_ppm_error": -0.36028436917884266
+    },
+    "period_stats_b": {
+      "mean_us": 500.0001809474415,
+      "std_us": 0.0004398607492289133,
+      "freq_hz": 1999.9992762104955,
+      "freq_ppm_error": -0.361894883201333
+    },
+    "frequency_skew_ppm": -0.0016105134422475307,
+    "frequency_skew_ns_per_sec": -1.6105134422475307,
+    "sample_rate": 10000000.0,
+    "pulse_freq": 2000
+  }
+}

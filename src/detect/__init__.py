@@ -5,6 +5,8 @@ from .edges import (
     detect_peaks_dual,
     detect_crossings,
     detect_crossings_dual,
+    detect_crossings_streaming,
     StreamingPeakDetector,
+    StreamingCrossingDetector,
 )
 from .interpolate import parabolic_refine

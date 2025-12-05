@@ -1,0 +1,35 @@
+{
+  "count": 19800,
+  "mean_ns": -18.644755437086708,
+  "std_ns": 15.327179663749758,
+  "min_ns": -67.19269305467606,
+  "max_ns": 38.033392280340195,
+  "p50_ns": -17.832648940384388,
+  "p95_ns": 5.641368962824333,
+  "p99_ns": 16.929206959903198,
+  "phase_mean_deg": -0.01342422391470243,
+  "phase_std_deg": 0.011035569357899826,
+  "metadata": {
+    "input_file": "data/test3-fts.cfile",
+    "edge_type": "falling",
+    "threshold": 0.4,
+    "min_distance": 2000,
+    "detection_method": "threshold-crossing",
+    "period_stats_a": {
+      "mean_us": 499.9949866099102,
+      "std_us": 0.01086777932774857,
+      "freq_hz": 2000.0200537614337,
+      "freq_ppm_error": 10.026780179576978
+    },
+    "period_stats_b": {
+      "mean_us": 499.99498444051557,
+      "std_us": 0.010493985378791615,
+      "freq_hz": 2000.0200624391869,
+      "freq_ppm_error": 10.031118969104288
+    },
+    "frequency_skew_ppm": 0.0043388330318361945,
+    "frequency_skew_ns_per_sec": 4.338833031836194,
+    "sample_rate": 10000000.0,
+    "pulse_freq": 2000
+  }
+}

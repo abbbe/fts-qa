@@ -499,3 +499,224 @@ class StreamingPeakDetector:
     def samples_processed(self) -> int:
         """Total samples processed so far."""
         return self._sample_offset
+
+
+# Streaming threshold crossing detection
+
+@nb.njit
+def detect_crossings_streaming(
+    x: np.ndarray,
+    last_rising_idx: int,
+    last_falling_idx: int,
+    tail: np.ndarray,
+    sample_offset: int,
+    threshold: float = DEFAULT_THRESHOLD,
+    min_distance: int = DEFAULT_MIN_DISTANCE,
+) -> tuple[np.ndarray, np.ndarray, int, int, np.ndarray]:
+    """
+    Streaming threshold crossing detection with state preserved across buffer boundaries.
+
+    Prepends tail sample from previous buffer to handle crossings at boundaries.
+    Returns updated state for next buffer.
+
+    Args:
+        x: Current buffer samples (real-valued)
+        last_rising_idx: Global sample index of last detected rising edge
+        last_falling_idx: Global sample index of last detected falling edge
+        tail: Last sample from previous buffer (empty for first call)
+        sample_offset: Global sample offset for this buffer's start
+        threshold: Threshold for edge detection
+        min_distance: Minimum samples between edges
+
+    Returns:
+        Tuple of:
+        - rising_times: Global sample times of rising edges (float64)
+        - falling_times: Global sample times of falling edges (float64)
+        - new_last_rising_idx: Updated last rising edge index
+        - new_last_falling_idx: Updated last falling edge index
+        - new_tail: Tail sample to preserve for next call
+    """
+    # Prepend tail from previous buffer if available
+    if len(tail) > 0:
+        x_full = np.concatenate((tail, x))
+        offset_adj = len(tail)
+    else:
+        x_full = x
+        offset_adj = 0
+
+    N = x_full.size
+    if N < 2:
+        new_tail = x[-1:] if len(x) >= 1 else x.copy()
+        return (
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            last_rising_idx,
+            last_falling_idx,
+            new_tail,
+        )
+
+    rising = []
+    falling = []
+    neg_threshold = -threshold
+
+    for i in range(1, N):
+        # Global index for this sample
+        global_idx = sample_offset - offset_adj + i
+
+        v_prev = x_full[i - 1]
+        v = x_full[i]
+
+        # Rising edge: signal crosses negative threshold going down
+        if v_prev > neg_threshold and v <= neg_threshold:
+            if global_idx - last_rising_idx >= min_distance:
+                # Linear interpolation for sub-sample precision
+                denom = v_prev - v
+                if abs(denom) > 1e-10:
+                    frac = (v_prev - neg_threshold) / denom
+                    crossing = float(global_idx - 1) + frac
+                else:
+                    crossing = float(global_idx)
+                rising.append(crossing)
+                last_rising_idx = global_idx
+
+        # Falling edge: signal crosses positive threshold going up
+        if v_prev < threshold and v >= threshold:
+            if global_idx - last_falling_idx >= min_distance:
+                # Linear interpolation for sub-sample precision
+                denom = v - v_prev
+                if abs(denom) > 1e-10:
+                    frac = (threshold - v_prev) / denom
+                    crossing = float(global_idx - 1) + frac
+                else:
+                    crossing = float(global_idx)
+                falling.append(crossing)
+                last_falling_idx = global_idx
+
+    # Preserve last sample for next buffer
+    new_tail = x[-1:].copy()
+
+    return (
+        np.array(rising, dtype=np.float64),
+        np.array(falling, dtype=np.float64),
+        last_rising_idx,
+        last_falling_idx,
+        new_tail,
+    )
+
+
+class StreamingCrossingDetector:
+    """
+    Stateful wrapper for streaming threshold crossing detection.
+
+    Features:
+    - Skip initial samples (default 100ms @ 10MSps)
+    - Wait for signal to settle within reset window before detecting
+    - Buffer boundary handling via tail preservation
+    - Supports single channel (for per-channel processing)
+
+    Usage:
+        detector = StreamingCrossingDetector(threshold=0.4, min_distance=2000)
+        for chunk in stream:
+            edges = detector.process(chunk)
+            # edges contains {'rising': [...], 'falling': [...]}
+    """
+
+    def __init__(
+        self,
+        threshold: float = DEFAULT_THRESHOLD,
+        min_distance: int = DEFAULT_MIN_DISTANCE,
+        skip_samples: int = 1_000_000,  # 100ms @ 10MSps
+        reset_window: float = DEFAULT_RESET_WIN,
+    ):
+        self.threshold = threshold
+        self.min_distance = min_distance
+        self.skip_samples = skip_samples
+        self.reset_window = reset_window
+        self.reset()
+
+    def reset(self):
+        """Reset detector state."""
+        self._sample_offset = 0
+        self._last_rising = -self.min_distance - 1
+        self._last_falling = -self.min_distance - 1
+        self._tail = np.empty(0, dtype=np.float64)
+        self._settled = False
+        self._skipped = False
+
+    def process(self, x: np.ndarray) -> dict:
+        """
+        Process a chunk of samples and return detected edges.
+
+        Args:
+            x: Signal samples for this chunk (single channel)
+
+        Returns:
+            Dict with 'rising' and 'falling' (float64 arrays)
+            Times are global sample indices (not relative to chunk)
+        """
+        chunk_start = self._sample_offset
+        chunk_len = len(x)
+
+        # Phase 1: Skip initial samples
+        if not self._skipped:
+            if self._sample_offset + chunk_len <= self.skip_samples:
+                # Entire chunk is within skip region
+                self._sample_offset += chunk_len
+                return {'rising': np.array([], dtype=np.float64),
+                        'falling': np.array([], dtype=np.float64)}
+            else:
+                # Partial skip - trim the beginning
+                skip_in_chunk = self.skip_samples - self._sample_offset
+                if skip_in_chunk > 0:
+                    x = x[skip_in_chunk:]
+                    self._sample_offset = self.skip_samples
+                self._skipped = True
+
+        # Phase 2: Wait for signal to settle (within reset window)
+        if not self._settled:
+            settle_idx = self._find_settle_point(x)
+            if settle_idx is None:
+                # No settle point found in this chunk
+                self._sample_offset += len(x)
+                return {'rising': np.array([], dtype=np.float64),
+                        'falling': np.array([], dtype=np.float64)}
+            # Found settle point - trim and continue
+            x = x[settle_idx:]
+            self._sample_offset += settle_idx
+            self._settled = True
+
+        # Phase 3: Normal detection
+        rising, falling, self._last_rising, self._last_falling, self._tail = \
+            detect_crossings_streaming(
+                x,
+                self._last_rising,
+                self._last_falling,
+                self._tail,
+                self._sample_offset,
+                self.threshold,
+                self.min_distance,
+            )
+
+        self._sample_offset += len(x)
+
+        return {
+            'rising': rising,
+            'falling': falling,
+        }
+
+    def _find_settle_point(self, x: np.ndarray) -> int | None:
+        """Find first sample within reset window (signal settled)."""
+        for i in range(len(x)):
+            if abs(x[i]) < self.reset_window:
+                return i
+        return None
+
+    @property
+    def samples_processed(self) -> int:
+        """Total samples processed so far (including skipped)."""
+        return self._sample_offset
+
+    @property
+    def is_settled(self) -> bool:
+        """Whether the detector has found a settle point and is detecting."""
+        return self._settled

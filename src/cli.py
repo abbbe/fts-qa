@@ -22,6 +22,8 @@ def cmd_analyze(args):
     """Analyze a captured .cfile"""
     from detect import detect_crossings
     from analyze import match_edges, generate_report
+    from analyze.stats import compute_periods, compute_period_stats, compute_frequency_skew
+    from analyze.report import plot_periods, plot_period_histogram, generate_html_report
 
     input_path = Path(args.input)
     if not input_path.exists():
@@ -30,6 +32,15 @@ def cmd_analyze(args):
 
     print(f"Loading {input_path}...")
     data = np.fromfile(input_path, dtype=np.complex64)
+
+    # Skip initial samples
+    skip_samples = int(args.skip * args.sample_rate)
+    if skip_samples > 0:
+        if skip_samples >= len(data):
+            print(f"Error: Skip ({args.skip}s) exceeds file duration")
+            return 1
+        data = data[skip_samples:]
+        print(f"Skipped first {args.skip}s ({skip_samples:,} samples)")
 
     # Extract channels from complex I/Q
     chan_a = data.real
@@ -74,6 +85,19 @@ def cmd_analyze(args):
     matched_a, matched_b, delays = match_edges(times_a, times_b, args.sample_rate)
     print(f"  Matched {len(delays)} edge pairs")
 
+    # Compute period/frequency analysis
+    print("\nPeriod analysis...")
+    periods_a = compute_periods(times_a, args.sample_rate)
+    periods_b = compute_periods(times_b, args.sample_rate)
+
+    stats_a = compute_period_stats(periods_a, args.pulse_freq)
+    stats_b = compute_period_stats(periods_b, args.pulse_freq)
+    skew_ppm, skew_ns_per_sec = compute_frequency_skew(periods_a, periods_b)
+
+    print(f"  Channel A: {stats_a}")
+    print(f"  Channel B: {stats_b}")
+    print(f"  Frequency skew: {skew_ppm:+.3f} ppm ({skew_ns_per_sec:+.1f} ns/s drift)")
+
     # Generate report
     output_dir = Path(args.output) if args.output else input_path.parent / f"{input_path.stem}_results"
 
@@ -83,6 +107,20 @@ def cmd_analyze(args):
         'threshold': args.threshold,
         'min_distance': min_distance,
         'detection_method': 'threshold-crossing',
+        'period_stats_a': {
+            'mean_us': stats_a.mean_us,
+            'std_us': stats_a.std_us,
+            'freq_hz': stats_a.freq_hz,
+            'freq_ppm_error': stats_a.freq_ppm_error,
+        },
+        'period_stats_b': {
+            'mean_us': stats_b.mean_us,
+            'std_us': stats_b.std_us,
+            'freq_hz': stats_b.freq_hz,
+            'freq_ppm_error': stats_b.freq_ppm_error,
+        },
+        'frequency_skew_ppm': skew_ppm,
+        'frequency_skew_ns_per_sec': skew_ns_per_sec,
     }
 
     print(f"\nGenerating report in {output_dir}...")
@@ -95,7 +133,25 @@ def cmd_analyze(args):
         metadata,
     )
 
+    # Generate period plots
+    plot_periods(periods_a, periods_b, args.sample_rate, times_a, times_b,
+                 output_dir / "periods.png", args.pulse_freq)
+    plot_period_histogram(periods_a, periods_b, output_dir / "period_histogram.png",
+                          args.pulse_freq)
+
+    # Generate HTML report
+    html_path = generate_html_report(
+        output_dir,
+        stats,
+        period_stats_a=metadata['period_stats_a'],
+        period_stats_b=metadata['period_stats_b'],
+        frequency_skew_ppm=skew_ppm,
+        frequency_skew_ns_per_sec=skew_ns_per_sec,
+        metadata=metadata,
+    )
+
     print(f"\nDone. Results saved to {output_dir}/")
+    print(f"Open {html_path} in browser for full report")
     return 0
 
 
@@ -273,6 +329,441 @@ def cmd_generate(args):
     return 0
 
 
+def cmd_capture_edges(args):
+    """Capture from USRP and detect edges, writing to per-channel binary files."""
+    from capture.usrp import USRPCapture
+    from detect import StreamingCrossingDetector
+    from edgeio import EdgeFileWriter, write_metadata, EDGE_RISING, EDGE_FALLING
+    import time
+
+    output_dir = Path(args.output)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Compute min_distance from pulse frequency
+    samples_per_period = args.sample_rate / args.pulse_freq
+    min_distance = int(samples_per_period * 0.4)
+    skip_samples = int(args.skip * args.sample_rate)
+
+    print(f"Capturing edges to {output_dir}/")
+    print(f"  Duration: {args.duration}s")
+    print(f"  Sample rate: {args.sample_rate/1e6:.1f} MSps")
+    print(f"  Pulse freq: {args.pulse_freq} Hz")
+    print(f"  Threshold: {args.threshold}")
+    print(f"  Skip: {args.skip}s ({skip_samples} samples)")
+    print(f"  Min distance: {min_distance} samples")
+
+    # Write metadata
+    write_metadata(
+        output_dir,
+        sample_rate=args.sample_rate,
+        threshold=args.threshold,
+        channel_count=2,
+        pulse_freq=args.pulse_freq,
+        skip_samples=skip_samples,
+        min_distance=min_distance,
+    )
+
+    # Initialize detectors (one per channel)
+    detector_a = StreamingCrossingDetector(
+        threshold=args.threshold,
+        min_distance=min_distance,
+        skip_samples=skip_samples,
+    )
+    detector_b = StreamingCrossingDetector(
+        threshold=args.threshold,
+        min_distance=min_distance,
+        skip_samples=skip_samples,
+    )
+
+    # Open edge files
+    writer_a = EdgeFileWriter(output_dir, channel=0)
+    writer_b = EdgeFileWriter(output_dir, channel=1)
+
+    start_time = time.time()
+    last_report_time = start_time
+
+    def process_chunk(data):
+        nonlocal last_report_time
+
+        chan_a = data.real.astype(np.float64)
+        chan_b = data.imag.astype(np.float64)
+
+        # Detect edges
+        edges_a = detector_a.process(chan_a)
+        edges_b = detector_b.process(chan_b)
+
+        # Write edges
+        writer_a.write_edges(edges_a['rising'], EDGE_RISING)
+        writer_a.write_edges(edges_a['falling'], EDGE_FALLING)
+        writer_b.write_edges(edges_b['rising'], EDGE_RISING)
+        writer_b.write_edges(edges_b['falling'], EDGE_FALLING)
+
+        # Periodic report
+        now = time.time()
+        if now - last_report_time >= 1.0:
+            elapsed = now - start_time
+            samples = detector_a.samples_processed
+            print(f"[{elapsed:5.1f}s] {samples/1e6:.1f}M samples, "
+                  f"edges: A={writer_a.edge_count}, B={writer_b.edge_count}")
+            writer_a.flush()
+            writer_b.flush()
+            last_report_time = now
+
+        return True  # Continue streaming
+
+    # Start capture
+    capture = USRPCapture(
+        sample_rate=args.sample_rate,
+        freq=args.freq,
+        gain=args.gain,
+    )
+
+    try:
+        capture.stream(
+            callback=process_chunk,
+            chunk_samples=int(args.sample_rate * 0.1),  # 100ms chunks
+            duration=args.duration,
+        )
+    except KeyboardInterrupt:
+        print("\nStopped by user.")
+
+    writer_a.close()
+    writer_b.close()
+
+    print(f"\nCapture complete:")
+    print(f"  Total samples: {detector_a.samples_processed:,}")
+    print(f"  Channel A edges: {writer_a.edge_count}")
+    print(f"  Channel B edges: {writer_b.edge_count}")
+    print(f"  Output: {output_dir}/")
+
+    return 0
+
+
+def analyze_cfile_streaming(args):
+    """Memory-bounded streaming analysis of raw .cfile"""
+    from detect import StreamingCrossingDetector
+    from analyze.streaming import StreamingMatcher, StreamingStats, DelayFileWriter
+    from analyze.report import (
+        plot_histogram, plot_timeseries, generate_html_report,
+        plot_periods, plot_period_histogram,
+    )
+    from analyze.stats import JitterStats, compute_periods, compute_period_stats, compute_frequency_skew
+
+    input_path = Path(args.input)
+    sample_rate = args.sample_rate
+    pulse_freq = args.pulse_freq
+
+    # Compute parameters
+    samples_per_period = sample_rate / pulse_freq
+    min_distance = int(samples_per_period * 0.4)
+    skip_samples = int(args.skip * sample_rate)
+    period_ns = 1e9 / pulse_freq
+    max_delay_ns = period_ns * 0.1
+
+    # Get file size to show progress
+    file_size = input_path.stat().st_size
+    total_samples = file_size // 8  # complex64 = 8 bytes
+    duration_s = total_samples / sample_rate
+
+    print(f"Streaming analysis of {input_path}")
+    print(f"  File size: {file_size / 1e9:.2f} GB ({total_samples:,} samples, {duration_s:.1f}s)")
+    print(f"  Sample rate: {sample_rate/1e6:.1f} MSps")
+    print(f"  Pulse freq: {pulse_freq} Hz")
+    print(f"  Threshold: {args.threshold}")
+    print(f"  Skip: {args.skip}s ({skip_samples:,} samples)")
+    print(f"  Max delay: {max_delay_ns:.0f}ns")
+
+    # Initialize detectors (one per channel)
+    detector_a = StreamingCrossingDetector(
+        threshold=args.threshold,
+        min_distance=min_distance,
+        skip_samples=skip_samples,
+    )
+    detector_b = StreamingCrossingDetector(
+        threshold=args.threshold,
+        min_distance=min_distance,
+        skip_samples=skip_samples,
+    )
+
+    # Initialize matcher and stats
+    matcher = StreamingMatcher(sample_rate=sample_rate, max_delay_ns=max_delay_ns)
+    stats = StreamingStats()
+
+    # Accumulators for delays and edge times (for plotting)
+    all_times = []
+    all_delays = []
+    all_edge_times_a = []
+    all_edge_times_b = []
+
+    CHUNK_SIZE = 1_000_000  # 1M samples per chunk (8MB)
+    samples_processed = 0
+    last_report_samples = 0
+
+    print(f"\nProcessing...")
+
+    with open(input_path, 'rb') as f:
+        while True:
+            # Read chunk of complex64 data
+            chunk = np.fromfile(f, dtype=np.complex64, count=CHUNK_SIZE)
+            if len(chunk) == 0:
+                break
+
+            # Detect edges in each channel
+            edges_a = detector_a.process(chunk.real.astype(np.float64))
+            edges_b = detector_b.process(chunk.imag.astype(np.float64))
+
+            # Use falling edges (more reliable for AC-coupled signals)
+            ref_times = edges_a['falling']
+            target_times = edges_b['falling']
+
+            # Accumulate edge times for period analysis
+            if len(ref_times) > 0:
+                all_edge_times_a.extend(ref_times)
+            if len(target_times) > 0:
+                all_edge_times_b.extend(target_times)
+
+            # Match edges and update stats
+            for result in matcher.match(ref_times, target_times):
+                if not result.rejected:
+                    all_times.append(result.time_samples)
+                    all_delays.append(result.delay_ns)
+                    stats.update(result.delay_ns)
+
+            samples_processed += len(chunk)
+
+            # Progress report every 10M samples
+            if samples_processed - last_report_samples >= 10_000_000:
+                pct = 100 * samples_processed / total_samples
+                print(f"  [{pct:5.1f}%] {samples_processed/1e6:.0f}M samples, "
+                      f"{stats.count} matches, {matcher.reject_count} rejected")
+                last_report_samples = samples_processed
+
+    all_times = np.array(all_times)
+    all_delays = np.array(all_delays)
+    all_edge_times_a = np.array(all_edge_times_a)
+    all_edge_times_b = np.array(all_edge_times_b)
+
+    print(f"\nProcessed {samples_processed:,} samples")
+    print(f"  Matched: {matcher.match_count}, Rejected: {matcher.reject_count}")
+
+    if len(all_delays) == 0:
+        print("Error: No valid matches found")
+        return 1
+
+    # Print jitter statistics
+    print(f"\nJitter Statistics (n={stats.count})")
+    print(f"  Mean:   {stats.mean:+.3f} ns")
+    print(f"  Std:    {stats.std:.3f} ns")
+    print(f"  Min:    {stats.min:.3f} ns")
+    print(f"  Max:    {stats.max:.3f} ns")
+    print(f"  P50:    {stats.percentile(50):.3f} ns")
+    print(f"  P95:    {stats.percentile(95):.3f} ns")
+    print(f"  P99:    {stats.percentile(99):.3f} ns")
+
+    # Period analysis
+    print("\nPeriod analysis...")
+    periods_a = compute_periods(all_edge_times_a, sample_rate)
+    periods_b = compute_periods(all_edge_times_b, sample_rate)
+
+    period_stats_a = compute_period_stats(periods_a, pulse_freq)
+    period_stats_b = compute_period_stats(periods_b, pulse_freq)
+    skew_ppm, skew_ns_per_sec = compute_frequency_skew(periods_a, periods_b)
+
+    print(f"  Channel A: {period_stats_a}")
+    print(f"  Channel B: {period_stats_b}")
+    print(f"  Frequency skew: {skew_ppm:+.3f} ppm ({skew_ns_per_sec:+.1f} ns/s drift)")
+
+    # Output directory
+    output_dir = Path(args.output) if args.output else input_path.parent / f"{input_path.stem}_results"
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Save delays
+    delay_file = output_dir / 'delays.bin'
+    with DelayFileWriter(delay_file) as writer:
+        writer.write_batch(all_times, all_delays)
+    print(f"\nSaved {writer.count} delays to {delay_file}")
+
+    # Generate delay plots
+    plot_histogram(all_delays / 1e9, output_dir / 'histogram.png')
+    plot_timeseries(all_delays / 1e9, sample_rate, all_times, output_dir / 'timeseries.png')
+
+    # Generate period plots
+    plot_periods(periods_a, periods_b, sample_rate, all_edge_times_a, all_edge_times_b,
+                 output_dir / 'periods.png', pulse_freq)
+    plot_period_histogram(periods_a, periods_b, output_dir / 'period_histogram.png', pulse_freq)
+
+    # Create JitterStats for HTML report
+    jitter_stats = JitterStats(
+        count=stats.count,
+        mean_ns=stats.mean,
+        std_ns=stats.std,
+        min_ns=stats.min,
+        max_ns=stats.max,
+        p50_ns=stats.percentile(50),
+        p95_ns=stats.percentile(95),
+        p99_ns=stats.percentile(99),
+    )
+
+    # Period stats for HTML report
+    period_stats_a_dict = {
+        'mean_us': period_stats_a.mean_us,
+        'std_us': period_stats_a.std_us,
+        'freq_hz': period_stats_a.freq_hz,
+        'freq_ppm_error': period_stats_a.freq_ppm_error,
+    }
+    period_stats_b_dict = {
+        'mean_us': period_stats_b.mean_us,
+        'std_us': period_stats_b.std_us,
+        'freq_hz': period_stats_b.freq_hz,
+        'freq_ppm_error': period_stats_b.freq_ppm_error,
+    }
+
+    # Generate HTML report
+    html_path = generate_html_report(
+        output_dir,
+        jitter_stats,
+        period_stats_a=period_stats_a_dict,
+        period_stats_b=period_stats_b_dict,
+        frequency_skew_ppm=skew_ppm,
+        frequency_skew_ns_per_sec=skew_ns_per_sec,
+        metadata={'input_file': str(input_path)},
+    )
+
+    print(f"Plots saved to {output_dir}/")
+    print(f"Open {html_path} in browser for full report")
+
+    return 0
+
+
+def analyze_edge_files(args):
+    """Analyze pre-extracted edge files."""
+    from edgeio import EdgeFileReader, read_metadata, EDGE_RISING, EDGE_FALLING
+    from analyze.streaming import StreamingMatcher, StreamingStats, DelayFileWriter
+    from analyze.report import plot_histogram, plot_timeseries
+
+    input_dir = Path(args.input)
+
+    # Read metadata
+    try:
+        meta = read_metadata(input_dir)
+    except FileNotFoundError:
+        print(f"Error: No edges_meta.json found in {input_dir}")
+        return 1
+
+    sample_rate = meta['sample_rate']
+    pulse_freq = meta.get('pulse_freq', 2000)
+
+    print(f"Analyzing edges from {input_dir}/")
+    print(f"  Sample rate: {sample_rate/1e6:.1f} MSps")
+    print(f"  Pulse freq: {pulse_freq} Hz")
+
+    # Initialize readers
+    reader_ref = EdgeFileReader(input_dir, channel=args.ref_channel)
+    reader_target = EdgeFileReader(input_dir, channel=args.target_channel)
+
+    n_ref = reader_ref.edge_count()
+    n_target = reader_target.edge_count()
+    print(f"  Reference (ch{args.ref_channel}): {n_ref} edges")
+    print(f"  Target (ch{args.target_channel}): {n_target} edges")
+
+    if n_ref == 0 or n_target == 0:
+        print("Error: No edges to analyze")
+        return 1
+
+    # Compute max delay threshold (10% of period)
+    period_ns = 1e9 / pulse_freq
+    max_delay_ns = period_ns * 0.1
+
+    # Initialize matcher and stats
+    matcher = StreamingMatcher(sample_rate=sample_rate, max_delay_ns=max_delay_ns)
+    stats = StreamingStats()
+
+    # Output directory
+    output_dir = Path(args.output) if args.output else input_dir
+
+    # Process edges
+    print(f"\nMatching edges (max delay: {max_delay_ns:.0f}ns)...")
+
+    # Select edge type
+    edge_type = EDGE_FALLING if args.edge_type == 'falling' else EDGE_RISING
+
+    # Read all edges (for now - could be streaming later)
+    ref_edges = reader_ref.read_all()
+    target_edges = reader_target.read_all()
+
+    # Filter by edge type
+    ref_mask = ref_edges['type'] == edge_type
+    target_mask = target_edges['type'] == edge_type
+    ref_times = ref_edges['time'][ref_mask]
+    target_times = target_edges['time'][target_mask]
+
+    print(f"  Filtered edges: ref={len(ref_times)}, target={len(target_times)}")
+
+    # Match and collect delays
+    all_times = []
+    all_delays = []
+
+    for result in matcher.match(ref_times, target_times):
+        if not result.rejected:
+            all_times.append(result.time_samples)
+            all_delays.append(result.delay_ns)
+            stats.update(result.delay_ns)
+
+    all_times = np.array(all_times)
+    all_delays = np.array(all_delays)
+
+    print(f"  Matched: {matcher.match_count}, Rejected: {matcher.reject_count}")
+
+    if len(all_delays) == 0:
+        print("Error: No valid matches found")
+        return 1
+
+    # Print statistics
+    print(f"\nJitter Statistics (n={stats.count})")
+    print(f"  Mean:   {stats.mean:+.3f} ns")
+    print(f"  Std:    {stats.std:.3f} ns")
+    print(f"  Min:    {stats.min:.3f} ns")
+    print(f"  Max:    {stats.max:.3f} ns")
+    print(f"  P50:    {stats.percentile(50):.3f} ns")
+    print(f"  P95:    {stats.percentile(95):.3f} ns")
+    print(f"  P99:    {stats.percentile(99):.3f} ns")
+
+    # Save outputs
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Save delays
+    delay_file = output_dir / 'delays.bin'
+    with DelayFileWriter(delay_file) as writer:
+        writer.write_batch(all_times, all_delays)
+    print(f"\nSaved {writer.count} delays to {delay_file}")
+
+    # Generate plots
+    plot_histogram(all_delays / 1e9, output_dir / 'histogram.png')
+    plot_timeseries(all_delays / 1e9, sample_rate, all_times, output_dir / 'timeseries.png')
+    print(f"Plots saved to {output_dir}/")
+
+    return 0
+
+
+def cmd_analyze_edges(args):
+    """Analyze edge files or raw .cfile and compute jitter statistics."""
+    input_path = Path(args.input)
+
+    if not input_path.exists():
+        print(f"Error: Not found: {input_path}")
+        return 1
+
+    if input_path.is_file() and input_path.suffix == '.cfile':
+        # Streaming analysis of raw .cfile
+        return analyze_cfile_streaming(args)
+    elif input_path.is_dir():
+        # Existing behavior: read edge files
+        return analyze_edge_files(args)
+    else:
+        print(f"Error: {input_path} is not a .cfile or edge directory")
+        return 1
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="FTS-QA: Fine Time Sync Quality Assurance Testing",
@@ -292,6 +783,8 @@ def main():
                           default='falling', help='Edge type to analyze (default: falling)')
     p_analyze.add_argument('--threshold', type=float, default=0.4,
                           help='Threshold for edge detection (default: 0.4)')
+    p_analyze.add_argument('--skip', type=float, default=0.1,
+                          help='Skip first N seconds (default: 0.1)')
     p_analyze.set_defaults(func=cmd_analyze)
 
     # capture command
@@ -343,6 +836,49 @@ def main():
     p_generate.add_argument('--no-mimo', action='store_true',
                            help='Use internal clock instead of MIMO from RX')
     p_generate.set_defaults(func=cmd_generate)
+
+    # capture-edges command
+    p_capture_edges = subparsers.add_parser('capture-edges',
+        help='Capture and detect edges, save to binary files')
+    p_capture_edges.add_argument('-o', '--output', required=True,
+                                 help='Output directory for edge files')
+    p_capture_edges.add_argument('-d', '--duration', type=float, default=60,
+                                 help='Duration in seconds (default: 60)')
+    p_capture_edges.add_argument('-r', '--sample-rate', type=float, default=10e6,
+                                 help='Sample rate in Hz (default: 10e6)')
+    p_capture_edges.add_argument('-f', '--freq', type=float, default=0,
+                                 help='Center frequency (default: 0)')
+    p_capture_edges.add_argument('-g', '--gain', type=float, default=0,
+                                 help='RX gain (default: 0)')
+    p_capture_edges.add_argument('--pulse-freq', type=float, default=2000,
+                                 help='Pulse frequency in Hz (default: 2000)')
+    p_capture_edges.add_argument('--threshold', type=float, default=0.4,
+                                 help='Threshold for edge detection (default: 0.4)')
+    p_capture_edges.add_argument('--skip', type=float, default=0.1,
+                                 help='Skip first N seconds (default: 0.1)')
+    p_capture_edges.set_defaults(func=cmd_capture_edges)
+
+    # analyze-edges command
+    p_analyze_edges = subparsers.add_parser('analyze-edges',
+        help='Analyze edge files or raw .cfile (streaming, memory-bounded)')
+    p_analyze_edges.add_argument('input', help='Input directory with edge files, or .cfile')
+    p_analyze_edges.add_argument('-o', '--output', help='Output directory (default: <input>_results/)')
+    p_analyze_edges.add_argument('--ref-channel', type=int, default=0,
+                                 help='Reference channel (default: 0)')
+    p_analyze_edges.add_argument('--target-channel', type=int, default=1,
+                                 help='Target channel (default: 1)')
+    p_analyze_edges.add_argument('--edge-type', choices=['rising', 'falling'],
+                                 default='falling', help='Edge type to analyze (default: falling)')
+    # Options for .cfile streaming analysis
+    p_analyze_edges.add_argument('-r', '--sample-rate', type=float, default=10e6,
+                                 help='Sample rate in Hz (default: 10e6, for .cfile input)')
+    p_analyze_edges.add_argument('-f', '--pulse-freq', type=float, default=2000,
+                                 help='Pulse frequency in Hz (default: 2000, for .cfile input)')
+    p_analyze_edges.add_argument('--threshold', type=float, default=0.4,
+                                 help='Threshold for edge detection (default: 0.4, for .cfile input)')
+    p_analyze_edges.add_argument('--skip', type=float, default=0.1,
+                                 help='Skip first N seconds (default: 0.1, for .cfile input)')
+    p_analyze_edges.set_defaults(func=cmd_analyze_edges)
 
     args = parser.parse_args()
 
