@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fts-qa"
+version = "0.1.0"
+description = "FTS (Fine Time Sync) Quality Assurance Testing Framework"
+readme = "README.md"
+license = {text = "GPL-3.0"}
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "numba>=0.57",
+    "matplotlib>=3.7",
+]
+
+[project.optional-dependencies]
+uhd = [
+    "uhd>=4.0",
+]
+dev = [
+    "pytest>=7.0",
+    "pytest-cov>=4.0",
+]
+
+[project.scripts]
+fts-qa = "cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
