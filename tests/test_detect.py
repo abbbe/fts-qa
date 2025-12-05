@@ -7,7 +7,7 @@ from pathlib import Path
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from detect.edges import detect_edges, detect_peaks, StreamingPeakDetector
+from detect.edges import detect_edges, detect_peaks, detect_crossings, StreamingPeakDetector
 from detect.interpolate import parabolic_refine
 
 
@@ -308,6 +308,47 @@ def test_streaming_detector_boundary():
         err_msg=f"Streaming peak at {falling_stream[0]} != batch peak at {falling_batch[0]}")
 
 
+def test_detect_crossings_basic():
+    """Test threshold crossing detection on synthetic signal."""
+    n = 10000
+    signal = np.zeros(n, dtype=np.float64)
+
+    # Create AC-coupled-style pulses with linear rising edge
+    pulse_positions = [1000, 3000, 5000, 7000, 9000]
+
+    for pos in pulse_positions:
+        if pos + 100 < n:
+            # Rising edge: linear ramp down to -0.7 (negative spike)
+            signal[pos:pos+5] = [-0.2, -0.4, -0.5, -0.6, -0.7]
+            signal[pos+5:pos+50] = 0.0
+            # Falling edge: linear ramp up to +0.7 (positive spike)
+            signal[pos+50:pos+55] = [0.2, 0.4, 0.5, 0.6, 0.7]
+            signal[pos+55:pos+100] = 0.0
+
+    rising, falling = detect_crossings(signal, threshold=0.4, min_distance=100)
+
+    assert len(rising) == 5, f"Expected 5 rising edges, got {len(rising)}"
+    assert len(falling) == 5, f"Expected 5 falling edges, got {len(falling)}"
+
+
+def test_detect_crossings_subsample():
+    """Test that threshold crossing gives sub-sample precision."""
+    n = 1000
+    signal = np.zeros(n, dtype=np.float64)
+
+    # Create a linear ramp that crosses 0.4 at a fractional sample
+    # Values: 0.3 at 500, 0.5 at 501 -> crossing at 500.5
+    signal[500] = 0.3
+    signal[501] = 0.5
+
+    _, falling = detect_crossings(signal, threshold=0.4, min_distance=100)
+
+    assert len(falling) == 1, f"Expected 1 crossing, got {len(falling)}"
+    # Linear interpolation: (0.4 - 0.3) / (0.5 - 0.3) = 0.5
+    # So crossing should be at 500 + 0.5 = 500.5
+    assert abs(falling[0] - 500.5) < 0.01, f"Expected crossing at 500.5, got {falling[0]}"
+
+
 if __name__ == "__main__":
     # Legacy tests
     test_detect_edges_basic()
@@ -340,5 +381,12 @@ if __name__ == "__main__":
 
     test_streaming_detector_boundary()
     print("test_streaming_detector_boundary PASSED")
+
+    # Threshold crossing tests
+    test_detect_crossings_basic()
+    print("test_detect_crossings_basic PASSED")
+
+    test_detect_crossings_subsample()
+    print("test_detect_crossings_subsample PASSED")
 
     print("\nAll tests passed!")

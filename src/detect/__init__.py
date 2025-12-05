@@ -1,3 +1,10 @@
 # Pulse detection module
-from .edges import detect_edges, detect_peaks, detect_peaks_dual, StreamingPeakDetector
+from .edges import (
+    detect_edges,
+    detect_peaks,
+    detect_peaks_dual,
+    detect_crossings,
+    detect_crossings_dual,
+    StreamingPeakDetector,
+)
 from .interpolate import parabolic_refine

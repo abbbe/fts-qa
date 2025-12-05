@@ -110,6 +110,9 @@ def detect_edges_dual(
 DEFAULT_MIN_HEIGHT = 0.5   # Minimum peak amplitude (volts)
 DEFAULT_MIN_DISTANCE = 100  # Minimum samples between peaks (~10us at 10MSps)
 
+# Default parameters for zero-crossing detection
+DEFAULT_THRESHOLD = 0.4    # Threshold for rising edge detection (volts)
+
 
 @nb.njit
 def _parabolic_vertex(y_m1: float, y_0: float, y_p1: float) -> float:
@@ -208,6 +211,106 @@ def detect_peaks_dual(
     """
     rising_a, falling_a = detect_peaks(chan_a, min_height, min_distance)
     rising_b, falling_b = detect_peaks(chan_b, min_height, min_distance)
+
+    return {
+        'rising_a': rising_a,
+        'falling_a': falling_a,
+        'rising_b': rising_b,
+        'falling_b': falling_b,
+    }
+
+
+@nb.njit
+def detect_crossings(
+    x: np.ndarray,
+    threshold: float = DEFAULT_THRESHOLD,
+    min_distance: int = DEFAULT_MIN_DISTANCE,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Detect threshold crossings with sub-sample precision using linear interpolation.
+
+    More robust than peak detection for AC-coupled signals with asymmetric shapes.
+    Uses linear interpolation on the rising/falling edges for sub-sample timing.
+
+    For AC-coupled signals:
+    - Rising edges cross -threshold from below (negative-going spike)
+    - Falling edges cross +threshold from below (positive-going spike)
+
+    Args:
+        x: Signal samples (real-valued)
+        threshold: Threshold for edge detection (default 0.4V)
+        min_distance: Minimum samples between consecutive edges of same type
+
+    Returns:
+        Tuple of (rising_times, falling_times) as float64 arrays (in samples)
+    """
+    N = x.size
+    if N < 2:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+
+    rising = []   # negative threshold crossings (rising edges in original signal)
+    falling = []  # positive threshold crossings (falling edges in original signal)
+
+    last_rising = -min_distance - 1
+    last_falling = -min_distance - 1
+
+    neg_threshold = -threshold
+
+    for i in range(1, N):
+        v_prev = x[i - 1]
+        v = x[i]
+
+        # Rising edge: signal crosses negative threshold going down
+        # (i.e., previous > neg_threshold and current <= neg_threshold)
+        if v_prev > neg_threshold and v <= neg_threshold:
+            if i - last_rising >= min_distance:
+                # Linear interpolation for sub-sample precision
+                denom = v_prev - v
+                if abs(denom) > 1e-10:
+                    frac = (v_prev - neg_threshold) / denom
+                    crossing = (i - 1) + frac
+                else:
+                    crossing = float(i)
+                rising.append(crossing)
+                last_rising = i
+
+        # Falling edge: signal crosses positive threshold going up
+        # (i.e., previous < threshold and current >= threshold)
+        if v_prev < threshold and v >= threshold:
+            if i - last_falling >= min_distance:
+                # Linear interpolation for sub-sample precision
+                denom = v - v_prev
+                if abs(denom) > 1e-10:
+                    frac = (threshold - v_prev) / denom
+                    crossing = (i - 1) + frac
+                else:
+                    crossing = float(i)
+                falling.append(crossing)
+                last_falling = i
+
+    return np.array(rising, dtype=np.float64), np.array(falling, dtype=np.float64)
+
+
+def detect_crossings_dual(
+    chan_a: np.ndarray,
+    chan_b: np.ndarray,
+    threshold: float = DEFAULT_THRESHOLD,
+    min_distance: int = DEFAULT_MIN_DISTANCE,
+) -> dict:
+    """
+    Detect threshold crossings on both channels of a dual-channel capture.
+
+    Args:
+        chan_a: Channel A samples (real-valued)
+        chan_b: Channel B samples (real-valued)
+        threshold: Threshold for edge detection
+        min_distance: Minimum samples between edges
+
+    Returns:
+        Dict with keys: rising_a, falling_a, rising_b, falling_b (float64 arrays)
+    """
+    rising_a, falling_a = detect_crossings(chan_a, threshold, min_distance)
+    rising_b, falling_b = detect_crossings(chan_b, threshold, min_distance)
 
     return {
         'rising_a': rising_a,

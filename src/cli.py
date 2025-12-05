@@ -20,7 +20,7 @@ from pathlib import Path
 
 def cmd_analyze(args):
     """Analyze a captured .cfile"""
-    from detect import detect_peaks
+    from detect import detect_crossings
     from analyze import match_edges, generate_report
 
     input_path = Path(args.input)
@@ -48,10 +48,11 @@ def cmd_analyze(args):
     samples_per_period = args.sample_rate / args.pulse_freq
     min_distance = int(samples_per_period * 0.4)  # 40% of period
 
-    # Detect edges using peak-based detection with sub-sample precision
-    print(f"Detecting edges (peak-based, min_height={args.min_height}, min_distance={min_distance})...")
-    rising_a, falling_a = detect_peaks(chan_a, min_height=args.min_height, min_distance=min_distance)
-    rising_b, falling_b = detect_peaks(chan_b, min_height=args.min_height, min_distance=min_distance)
+    # Detect edges using threshold crossing with linear interpolation
+    # More robust than peak detection for asymmetric AC-coupled signals
+    print(f"Detecting edges (threshold crossing, threshold={args.threshold}, min_distance={min_distance})...")
+    rising_a, falling_a = detect_crossings(chan_a, threshold=args.threshold, min_distance=min_distance)
+    rising_b, falling_b = detect_crossings(chan_b, threshold=args.threshold, min_distance=min_distance)
 
     print(f"  Channel A: {len(rising_a)} rising, {len(falling_a)} falling")
     print(f"  Channel B: {len(rising_b)} rising, {len(falling_b)} falling")
@@ -61,11 +62,11 @@ def cmd_analyze(args):
         times_a, times_b = rising_a, rising_b
     elif args.edge_type == 'falling':
         times_a, times_b = falling_a, falling_b
-    else:  # both - use rising
-        times_a, times_b = rising_a, rising_b
+    else:  # both - use falling (positive threshold crossing is cleaner)
+        times_a, times_b = falling_a, falling_b
 
     if len(times_a) == 0 or len(times_b) == 0:
-        print("Error: No edges detected. Try lowering --min-height threshold.")
+        print("Error: No edges detected. Try lowering --threshold.")
         return 1
 
     # Match edges and compute delays
@@ -79,9 +80,9 @@ def cmd_analyze(args):
     metadata = {
         'input_file': str(input_path),
         'edge_type': args.edge_type,
-        'min_height': args.min_height,
+        'threshold': args.threshold,
         'min_distance': min_distance,
-        'detection_method': 'peak-based',
+        'detection_method': 'threshold-crossing',
     }
 
     print(f"\nGenerating report in {output_dir}...")
@@ -288,9 +289,9 @@ def main():
     p_analyze.add_argument('-f', '--pulse-freq', type=float, default=2000,
                           help='Pulse frequency in Hz (default: 2000)')
     p_analyze.add_argument('--edge-type', choices=['rising', 'falling', 'both'],
-                          default='rising', help='Edge type to analyze (default: rising)')
-    p_analyze.add_argument('--min-height', type=float, default=0.5,
-                          help='Minimum peak amplitude for edge detection (default: 0.5)')
+                          default='falling', help='Edge type to analyze (default: falling)')
+    p_analyze.add_argument('--threshold', type=float, default=0.4,
+                          help='Threshold for edge detection (default: 0.4)')
     p_analyze.set_defaults(func=cmd_analyze)
 
     # capture command
