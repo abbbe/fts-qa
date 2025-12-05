@@ -295,8 +295,6 @@ class USRPTransmit:
         metadata = uhd.types.TXMetadata()
         metadata.has_time_spec = False
 
-        # Larger buffer to reduce underruns (100k samples = 10ms at 10 MSps)
-        buffer_size = min(100000, len(waveform))
         start_time = time.time()
 
         print(f"Transmitting {len(waveform):,} samples...")
@@ -307,15 +305,13 @@ class USRPTransmit:
                 print("  Repeating until Ctrl+C")
 
         try:
-            first_burst = True
+            metadata.start_of_burst = True
+            metadata.end_of_burst = False
+
             while True:
-                # Send waveform
-                for i in range(0, len(waveform), buffer_size):
-                    chunk = waveform[i:i + buffer_size]
-                    metadata.start_of_burst = first_burst and (i == 0)
-                    metadata.end_of_burst = False
-                    self._streamer.send(chunk, metadata)
-                    first_burst = False
+                # Send entire waveform at once - let UHD handle buffering
+                self._streamer.send(waveform, metadata)
+                metadata.start_of_burst = False
 
                 # Check if we should stop
                 if not repeat:
