@@ -20,7 +20,7 @@ from pathlib import Path
 
 def cmd_analyze(args):
     """Analyze a captured .cfile"""
-    from detect import detect_edges, parabolic_refine
+    from detect import detect_peaks
     from analyze import match_edges, generate_report
 
     input_path = Path(args.input)
@@ -42,40 +42,31 @@ def cmd_analyze(args):
     print(f"  Channel A: min={chan_a.min():.3f}, max={chan_a.max():.3f}, mean={chan_a.mean():.3f}, std={chan_a.std():.3f}")
     print(f"  Channel B: min={chan_b.min():.3f}, max={chan_b.max():.3f}, mean={chan_b.mean():.3f}, std={chan_b.std():.3f}")
 
-    # Detect edges
-    print("Detecting edges...")
-    rising_a, falling_a = detect_edges(
-        chan_a,
-        neg_edge=args.neg_edge,
-        pos_edge=args.pos_edge,
-        reset_win=args.reset_win,
-    )
-    rising_b, falling_b = detect_edges(
-        chan_b,
-        neg_edge=args.neg_edge,
-        pos_edge=args.pos_edge,
-        reset_win=args.reset_win,
-    )
+    # Compute min_distance from pulse frequency
+    # At 2kHz pulses and 10MSps, period = 5000 samples, so min_distance ~2500 would be safe
+    # Use half period as minimum distance between same-type edges
+    samples_per_period = args.sample_rate / args.pulse_freq
+    min_distance = int(samples_per_period * 0.4)  # 40% of period
+
+    # Detect edges using peak-based detection with sub-sample precision
+    print(f"Detecting edges (peak-based, min_height={args.min_height}, min_distance={min_distance})...")
+    rising_a, falling_a = detect_peaks(chan_a, min_height=args.min_height, min_distance=min_distance)
+    rising_b, falling_b = detect_peaks(chan_b, min_height=args.min_height, min_distance=min_distance)
 
     print(f"  Channel A: {len(rising_a)} rising, {len(falling_a)} falling")
     print(f"  Channel B: {len(rising_b)} rising, {len(falling_b)} falling")
 
     # Select which edge type to analyze
     if args.edge_type == 'rising':
-        edges_a, edges_b = rising_a, rising_b
+        times_a, times_b = rising_a, rising_b
     elif args.edge_type == 'falling':
-        edges_a, edges_b = falling_a, falling_b
+        times_a, times_b = falling_a, falling_b
     else:  # both - use rising
-        edges_a, edges_b = rising_a, rising_b
+        times_a, times_b = rising_a, rising_b
 
-    if len(edges_a) == 0 or len(edges_b) == 0:
-        print("Error: No edges detected. Check thresholds.")
+    if len(times_a) == 0 or len(times_b) == 0:
+        print("Error: No edges detected. Try lowering --min-height threshold.")
         return 1
-
-    # Refine timing
-    print("Refining edge timing...")
-    times_a = parabolic_refine(chan_a, edges_a)
-    times_b = parabolic_refine(chan_b, edges_b)
 
     # Match edges and compute delays
     print("Matching edges...")
@@ -88,9 +79,9 @@ def cmd_analyze(args):
     metadata = {
         'input_file': str(input_path),
         'edge_type': args.edge_type,
-        'neg_edge': args.neg_edge,
-        'pos_edge': args.pos_edge,
-        'reset_win': args.reset_win,
+        'min_height': args.min_height,
+        'min_distance': min_distance,
+        'detection_method': 'peak-based',
     }
 
     print(f"\nGenerating report in {output_dir}...")
@@ -125,10 +116,124 @@ def cmd_capture(args):
 
 
 def cmd_stream(args):
-    """Continuous capture with live feedback"""
-    print("Streaming mode not yet implemented.")
-    print("Use 'capture' for batch capture.")
-    return 1
+    """Continuous capture with live jitter analysis"""
+    from capture.usrp import USRPCapture
+    from detect import StreamingPeakDetector
+    from analyze import match_edges
+    from analyze.stats import compute_stats
+    import time
+
+    print(f"Streaming capture with live jitter analysis...")
+    print(f"  Duration: {args.duration}s")
+    print(f"  Sample rate: {args.sample_rate/1e6:.1f} MSps")
+    print(f"  Pulse freq: {args.pulse_freq} Hz")
+    print(f"  Min height: {args.min_height}")
+
+    # Compute min_distance from pulse frequency
+    samples_per_period = args.sample_rate / args.pulse_freq
+    min_distance = int(samples_per_period * 0.4)
+
+    # Initialize detector
+    detector = StreamingPeakDetector(
+        min_height=args.min_height,
+        min_distance=min_distance,
+    )
+
+    # Accumulators for edges
+    all_rising_a = []
+    all_rising_b = []
+    all_falling_a = []
+    all_falling_b = []
+
+    chunk_count = 0
+    start_time = time.time()
+    last_report_time = start_time
+
+    def process_chunk(data):
+        nonlocal chunk_count, last_report_time
+
+        chan_a = data.real.astype(np.float64)
+        chan_b = data.imag.astype(np.float64)
+
+        # Detect edges in this chunk
+        edges = detector.process(chan_a, chan_b)
+
+        # Accumulate
+        if len(edges['rising_a']) > 0:
+            all_rising_a.append(edges['rising_a'])
+        if len(edges['rising_b']) > 0:
+            all_rising_b.append(edges['rising_b'])
+        if len(edges['falling_a']) > 0:
+            all_falling_a.append(edges['falling_a'])
+        if len(edges['falling_b']) > 0:
+            all_falling_b.append(edges['falling_b'])
+
+        chunk_count += 1
+
+        # Report every second
+        now = time.time()
+        if now - last_report_time >= 1.0:
+            elapsed = now - start_time
+            samples = detector.samples_processed
+            n_rising_a = sum(len(x) for x in all_rising_a)
+            n_rising_b = sum(len(x) for x in all_rising_b)
+
+            # Compute jitter stats if we have enough edges
+            if n_rising_a > 10 and n_rising_b > 10:
+                times_a = np.concatenate(all_rising_a) if all_rising_a else np.array([])
+                times_b = np.concatenate(all_rising_b) if all_rising_b else np.array([])
+                _, _, delays = match_edges(times_a, times_b, args.sample_rate)
+
+                if len(delays) > 0:
+                    stats = compute_stats(delays, args.pulse_freq)
+                    print(f"[{elapsed:5.1f}s] {samples/1e6:.1f}M samples, "
+                          f"{len(delays)} edges, "
+                          f"mean={stats.mean_ns:+.1f}ns, "
+                          f"std={stats.std_ns:.1f}ns, "
+                          f"max={stats.max_ns:.1f}ns")
+                else:
+                    print(f"[{elapsed:5.1f}s] {samples/1e6:.1f}M samples, "
+                          f"edges: A={n_rising_a}, B={n_rising_b} (no matches yet)")
+            else:
+                print(f"[{elapsed:5.1f}s] {samples/1e6:.1f}M samples, "
+                      f"edges: A={n_rising_a}, B={n_rising_b}")
+
+            last_report_time = now
+
+        return True  # Continue streaming
+
+    # Start capture
+    capture = USRPCapture(
+        sample_rate=args.sample_rate,
+        freq=args.freq,
+        gain=args.gain,
+    )
+
+    try:
+        capture.stream(
+            callback=process_chunk,
+            chunk_samples=int(args.sample_rate * 0.1),  # 100ms chunks
+            duration=args.duration,
+        )
+    except KeyboardInterrupt:
+        print("\nStopped by user.")
+
+    # Final stats
+    print("\n--- Final Statistics ---")
+    times_a = np.concatenate(all_rising_a) if all_rising_a else np.array([])
+    times_b = np.concatenate(all_rising_b) if all_rising_b else np.array([])
+
+    if len(times_a) > 0 and len(times_b) > 0:
+        _, _, delays = match_edges(times_a, times_b, args.sample_rate)
+        if len(delays) > 0:
+            stats = compute_stats(delays, args.pulse_freq)
+            print(f"Total samples: {detector.samples_processed:,}")
+            print(f"Total edge pairs: {len(delays)}")
+            print(stats)
+    else:
+        print("No edges detected.")
+
+    return 0
 
 
 def cmd_generate(args):
@@ -184,12 +289,8 @@ def main():
                           help='Pulse frequency in Hz (default: 2000)')
     p_analyze.add_argument('--edge-type', choices=['rising', 'falling', 'both'],
                           default='rising', help='Edge type to analyze (default: rising)')
-    p_analyze.add_argument('--neg-edge', type=float, default=-0.5,
-                          help='Rising edge threshold (default: -0.5)')
-    p_analyze.add_argument('--pos-edge', type=float, default=0.5,
-                          help='Falling edge threshold (default: 0.5)')
-    p_analyze.add_argument('--reset-win', type=float, default=0.2,
-                          help='Reset window threshold (default: 0.2)')
+    p_analyze.add_argument('--min-height', type=float, default=0.5,
+                          help='Minimum peak amplitude for edge detection (default: 0.5)')
     p_analyze.set_defaults(func=cmd_analyze)
 
     # capture command
@@ -208,14 +309,19 @@ def main():
 
     # stream command
     p_stream = subparsers.add_parser('stream',
-        help='Continuous capture with live feedback (RX)')
-    p_stream.add_argument('-o', '--output', required=True, help='Output directory')
+        help='Continuous capture with live jitter analysis (RX)')
     p_stream.add_argument('-d', '--duration', type=float, default=60,
                          help='Duration in seconds (default: 60)')
-    p_stream.add_argument('--feedback', choices=['terminal', 'plot', 'log'],
-                         default='terminal', help='Feedback mode (default: terminal)')
     p_stream.add_argument('-r', '--sample-rate', type=float, default=10e6,
                          help='Sample rate in Hz (default: 10e6)')
+    p_stream.add_argument('-f', '--freq', type=float, default=0,
+                         help='Center frequency (default: 0)')
+    p_stream.add_argument('-g', '--gain', type=float, default=0,
+                         help='RX gain (default: 0)')
+    p_stream.add_argument('--pulse-freq', type=float, default=2000,
+                         help='Pulse frequency in Hz (default: 2000)')
+    p_stream.add_argument('--min-height', type=float, default=0.5,
+                         help='Minimum peak amplitude for edge detection (default: 0.5)')
     p_stream.set_defaults(func=cmd_stream)
 
     # generate command
