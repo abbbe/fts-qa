@@ -22,7 +22,7 @@ from pathlib import Path
 
 def cmd_analyze(args):
     """Analyze a captured .cfile"""
-    from detect import detect_crossings
+    from detect import detect_crossings, detect_edges_linreg_dual
     from analyze import match_edges, generate_report
     from analyze.stats import compute_periods, compute_period_stats, compute_frequency_skew
     from analyze.report import plot_periods, plot_period_histogram, generate_html_report, plot_pulses
@@ -61,11 +61,22 @@ def cmd_analyze(args):
     samples_per_period = args.sample_rate / args.pulse_freq
     min_distance = int(samples_per_period * 0.4)  # 40% of period
 
-    # Detect edges using threshold crossing with linear interpolation
-    # More robust than peak detection for asymmetric AC-coupled signals
-    print(f"Detecting edges (threshold crossing, threshold={args.threshold}, min_distance={min_distance})...")
-    rising_a, falling_a = detect_crossings(chan_a, threshold=args.threshold, min_distance=min_distance)
-    rising_b, falling_b = detect_crossings(chan_b, threshold=args.threshold, min_distance=min_distance)
+    algorithm = getattr(args, 'algorithm', 'crossing')
+
+    # Detect edges using selected algorithm
+    if algorithm == 'linreg':
+        print(f"Detecting edges (linear regression, threshold={args.threshold}, min_distance={min_distance})...")
+        # Use float64 for linreg to match streaming mode precision
+        result = detect_edges_linreg_dual(
+            chan_a.astype(np.float64), chan_b.astype(np.float64),
+            trigger_threshold=args.threshold, min_distance=min_distance
+        )
+        rising_a, falling_a = result['rising_a'], result['falling_a']
+        rising_b, falling_b = result['rising_b'], result['falling_b']
+    else:
+        print(f"Detecting edges (threshold crossing, threshold={args.threshold}, min_distance={min_distance})...")
+        rising_a, falling_a = detect_crossings(chan_a, threshold=args.threshold, min_distance=min_distance)
+        rising_b, falling_b = detect_crossings(chan_b, threshold=args.threshold, min_distance=min_distance)
 
     print(f"  Channel A: {len(rising_a)} rising, {len(falling_a)} falling")
     print(f"  Channel B: {len(rising_b)} rising, {len(falling_b)} falling")
@@ -84,7 +95,7 @@ def cmd_analyze(args):
 
     # Match edges and compute delays
     print("Matching edges...")
-    matched_a, matched_b, delays = match_edges(times_a, times_b, args.sample_rate)
+    matched_a, matched_b, delays = match_edges(times_a, times_b, args.sample_rate, pulse_freq=args.pulse_freq)
     print(f"  Matched {len(delays)} edge pairs")
 
     # Compute period/frequency analysis
@@ -108,7 +119,7 @@ def cmd_analyze(args):
         'edge_type': args.edge_type,
         'threshold': args.threshold,
         'min_distance': min_distance,
-        'detection_method': 'threshold-crossing',
+        'detection_method': 'linear-regression' if algorithm == 'linreg' else 'threshold-crossing',
         'period_stats_a': {
             'mean_us': stats_a.mean_us,
             'std_us': stats_a.std_us,
@@ -469,7 +480,7 @@ def cmd_capture_edges(args):
 
 def analyze_cfile_streaming(args):
     """Memory-bounded streaming analysis of raw .cfile"""
-    from detect import StreamingLinregDetector
+    from detect import StreamingLinregDetector, StreamingCrossingDetector
     from analyze.streaming import StreamingMatcher, StreamingStats, DelayFileWriter
     from analyze.report import (
         plot_histogram, plot_timeseries, generate_html_report,
@@ -493,6 +504,8 @@ def analyze_cfile_streaming(args):
     total_samples = file_size // 8  # complex64 = 8 bytes
     duration_s = total_samples / sample_rate
 
+    algorithm = getattr(args, 'algorithm', 'linreg')
+
     print(f"Streaming analysis of {input_path}")
     print(f"  File size: {file_size / 1e9:.2f} GB ({total_samples:,} samples, {duration_s:.1f}s)")
     print(f"  Sample rate: {sample_rate/1e6:.1f} MSps")
@@ -500,18 +513,36 @@ def analyze_cfile_streaming(args):
     print(f"  Threshold: {args.threshold}")
     print(f"  Skip: {args.skip}s ({skip_samples:,} samples)")
     print(f"  Max delay: {max_delay_ns:.0f}ns")
+    print(f"  Algorithm: {algorithm}")
 
-    # Initialize detectors (one per channel) - using linear regression for robustness
-    detector_a = StreamingLinregDetector(
-        trigger_threshold=args.threshold,
-        min_distance=min_distance,
-        skip_samples=skip_samples,
-    )
-    detector_b = StreamingLinregDetector(
-        trigger_threshold=args.threshold,
-        min_distance=min_distance,
-        skip_samples=skip_samples,
-    )
+    # Initialize detectors (one per channel)
+    # Disable settle phase to match batch mode behavior
+    if algorithm == 'linreg':
+        detector_a = StreamingLinregDetector(
+            trigger_threshold=args.threshold,
+            min_distance=min_distance,
+            skip_samples=skip_samples,
+            settle=False,
+        )
+        detector_b = StreamingLinregDetector(
+            trigger_threshold=args.threshold,
+            min_distance=min_distance,
+            skip_samples=skip_samples,
+            settle=False,
+        )
+    else:  # crossing
+        detector_a = StreamingCrossingDetector(
+            threshold=args.threshold,
+            min_distance=min_distance,
+            skip_samples=skip_samples,
+            settle=False,
+        )
+        detector_b = StreamingCrossingDetector(
+            threshold=args.threshold,
+            min_distance=min_distance,
+            skip_samples=skip_samples,
+            settle=False,
+        )
 
     # Initialize matcher and stats
     matcher = StreamingMatcher(sample_rate=sample_rate, max_delay_ns=max_delay_ns)
@@ -657,7 +688,7 @@ def analyze_cfile_streaming(args):
         'edge_type': args.edge_type,
         'threshold': args.threshold,
         'min_distance': min_distance,
-        'detection_method': 'linear-regression',
+        'detection_method': 'linear-regression' if algorithm == 'linreg' else 'threshold-crossing',
         'sample_rate': sample_rate,
         'pulse_freq': pulse_freq,
         'duration_s': duration_s,
@@ -1236,6 +1267,10 @@ def main():
                           help='Threshold for edge detection (default: 0.4)')
     p_analyze.add_argument('--skip', type=float, default=0.1,
                           help='Skip first N seconds (default: 0.1)')
+    p_analyze.add_argument('--algorithm', choices=['crossing', 'linreg'],
+                          default='crossing',
+                          help='Edge detection algorithm (default: crossing). '
+                               'linreg uses linear regression on 20-80%% edge slope.')
     p_analyze.set_defaults(func=cmd_analyze)
 
     # capture command
@@ -1333,6 +1368,10 @@ def main():
                                  help='Threshold for edge detection (default: 0.4, for .cfile input)')
     p_analyze_edges.add_argument('--skip', type=float, default=0.1,
                                  help='Skip first N seconds (default: 0.1, for .cfile input)')
+    p_analyze_edges.add_argument('--algorithm', choices=['crossing', 'linreg'],
+                                 default='linreg',
+                                 help='Edge detection algorithm (default: linreg for .cfile streaming). '
+                                      'crossing uses simple threshold, linreg uses linear regression.')
     p_analyze_edges.set_defaults(func=cmd_analyze_edges)
 
     args = parser.parse_args()

@@ -446,11 +446,13 @@ class StreamingCrossingDetector:
         min_distance: int = DEFAULT_MIN_DISTANCE,
         skip_samples: int = 1_000_000,  # 100ms @ 10MSps
         reset_window: float = DEFAULT_RESET_WIN,
+        settle: bool = True,
     ):
         self.threshold = threshold
         self.min_distance = min_distance
         self.skip_samples = skip_samples
         self.reset_window = reset_window
+        self.settle = settle
         self.reset()
 
     def reset(self):
@@ -508,17 +510,18 @@ class StreamingCrossingDetector:
                 self._last_falling = -self.min_distance - 1
                 self._tail = np.empty(0, dtype=np.float32)
 
-        # Phase 2: Wait for signal to settle (within reset window)
+        # Phase 2: Wait for signal to settle (optional)
         if not self._settled:
-            settle_idx = self._find_settle_point(x)
-            if settle_idx is None:
-                # No settle point found in this chunk
-                self._sample_offset += len(x)
-                return {'rising': np.array([], dtype=np.float64),
-                        'falling': np.array([], dtype=np.float64)}
-            # Found settle point - trim and continue
-            x = x[settle_idx:]
-            self._sample_offset += settle_idx
+            if self.settle:
+                settle_idx = self._find_settle_point(x)
+                if settle_idx is None:
+                    # No settle point found in this chunk
+                    self._sample_offset += len(x)
+                    return {'rising': np.array([], dtype=np.float64),
+                            'falling': np.array([], dtype=np.float64)}
+                # Found settle point - trim and continue
+                x = x[settle_idx:]
+                self._sample_offset += settle_idx
             self._settled = True
 
         # Phase 3: Normal detection
@@ -680,9 +683,9 @@ def detect_edges_linreg(
                 level_50 = 0.5 * peak_val
 
                 # Collect points on falling edge between 20-80%
-                # Search backwards from peak
+                # Search backwards from peak (10 samples back, can go before trigger)
                 n_pts = 0
-                for j in range(peak_idx, max(i - 5, 0) - 1, -1):
+                for j in range(peak_idx, max(peak_idx - 10, 0) - 1, -1):
                     val = x[j]
                     # For negative peak: level_80 <= val <= level_20
                     # (level_80 is more negative, level_20 is less negative)
@@ -692,8 +695,6 @@ def detect_edges_linreg(
                         n_pts += 1
                         if n_pts >= max_pts:
                             break
-                    elif val > level_20:
-                        break  # Past the edge (back to baseline)
 
                 if n_pts >= 2:
                     crossing = _linreg_crossing(edge_x[:n_pts], edge_y[:n_pts], level_50)
@@ -726,8 +727,9 @@ def detect_edges_linreg(
                 level_50 = 0.5 * peak_val
 
                 # Collect points on rising edge between 20-80%
+                # Search backwards from peak (10 samples back, can go before trigger)
                 n_pts = 0
-                for j in range(peak_idx, max(i - 5, 0) - 1, -1):
+                for j in range(peak_idx, max(peak_idx - 10, 0) - 1, -1):
                     val = x[j]
                     # For positive peak: level_20 <= val <= level_80
                     if level_20 <= val <= level_80:
@@ -736,8 +738,6 @@ def detect_edges_linreg(
                         n_pts += 1
                         if n_pts >= max_pts:
                             break
-                    elif val < level_20:
-                        break  # Past the edge
 
                 if n_pts >= 2:
                     crossing = _linreg_crossing(edge_x[:n_pts], edge_y[:n_pts], level_50)
@@ -864,8 +864,9 @@ def detect_edges_linreg_streaming(
                 level_80 = high_pct * peak_val
                 level_50 = 0.5 * peak_val
 
+                # Collect points on edge (10 samples back from peak, can go before trigger)
                 n_pts = 0
-                for j in range(peak_idx, max(i - 5, 0) - 1, -1):
+                for j in range(peak_idx, max(peak_idx - 10, 0) - 1, -1):
                     val = x_full[j]
                     if level_80 <= val <= level_20:
                         edge_x[n_pts] = float(sample_offset - offset_adj + j)
@@ -873,8 +874,6 @@ def detect_edges_linreg_streaming(
                         n_pts += 1
                         if n_pts >= max_pts:
                             break
-                    elif val > level_20:
-                        break
 
                 if n_pts >= 2:
                     crossing = _linreg_crossing(edge_x[:n_pts], edge_y[:n_pts], level_50)
@@ -900,8 +899,9 @@ def detect_edges_linreg_streaming(
                 level_80 = high_pct * peak_val
                 level_50 = 0.5 * peak_val
 
+                # Collect points on edge (10 samples back from peak, can go before trigger)
                 n_pts = 0
-                for j in range(peak_idx, max(i - 5, 0) - 1, -1):
+                for j in range(peak_idx, max(peak_idx - 10, 0) - 1, -1):
                     val = x_full[j]
                     if level_20 <= val <= level_80:
                         edge_x[n_pts] = float(sample_offset - offset_adj + j)
@@ -909,8 +909,6 @@ def detect_edges_linreg_streaming(
                         n_pts += 1
                         if n_pts >= max_pts:
                             break
-                    elif val < level_20:
-                        break
 
                 if n_pts >= 2:
                     crossing = _linreg_crossing(edge_x[:n_pts], edge_y[:n_pts], level_50)
@@ -960,6 +958,7 @@ class StreamingLinregDetector:
         min_distance: int = DEFAULT_MIN_DISTANCE,
         skip_samples: int = 1_000_000,
         reset_window: float = DEFAULT_RESET_WIN,
+        settle: bool = True,
     ):
         self.trigger_threshold = trigger_threshold
         self.peak_search = peak_search
@@ -968,6 +967,7 @@ class StreamingLinregDetector:
         self.min_distance = min_distance
         self.skip_samples = skip_samples
         self.reset_window = reset_window
+        self.settle = settle
         self.reset()
 
     def reset(self):
@@ -1027,15 +1027,16 @@ class StreamingLinregDetector:
                 self._last_falling = -self.min_distance - 1
                 self._tail = np.empty(0, dtype=np.float32)
 
-        # Phase 2: Wait for signal to settle
+        # Phase 2: Wait for signal to settle (optional)
         if not self._settled:
-            settle_idx = self._find_settle_point(x)
-            if settle_idx is None:
-                self._sample_offset += len(x)
-                return {'rising': np.array([], dtype=np.float64),
-                        'falling': np.array([], dtype=np.float64)}
-            x = x[settle_idx:]
-            self._sample_offset += settle_idx
+            if self.settle:
+                settle_idx = self._find_settle_point(x)
+                if settle_idx is None:
+                    self._sample_offset += len(x)
+                    return {'rising': np.array([], dtype=np.float64),
+                            'falling': np.array([], dtype=np.float64)}
+                x = x[settle_idx:]
+                self._sample_offset += settle_idx
             self._settled = True
 
         # Phase 3: Detection
