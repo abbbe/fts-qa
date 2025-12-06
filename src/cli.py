@@ -2,13 +2,18 @@
 """
 FTS-QA Command Line Interface
 
-Commands:
-    analyze       - Analyze captured .cfile (batch mode, loads entire file)
-    analyze-edges - Analyze edge files or .cfile (streaming, memory-efficient)
-    capture       - Capture raw data from USRP RX to .cfile
-    capture-edges - Capture and detect edges in real-time, save to binary files
-    stream        - Continuous capture with live jitter feedback
-    generate      - Generate test signals on USRP TX
+Commands (all use working directory as positional argument):
+
+    capture <dir>         - Capture raw data from USRP RX
+                            Outputs: capture.bin, capture.json
+    capture-edges <dir>   - Capture and detect edges in real-time
+                            Outputs: edges_ch0.bin, edges_ch1.bin, edges_meta.json
+    analyze <dir>         - Analyze captured data (batch mode, loads entire file)
+                            Reads: capture.bin; Outputs: reports in same dir or -o <dir>
+    analyze-edges <dir>   - Analyze edge files (streaming, memory-efficient)
+                            Reads: edges_*.bin; Outputs: reports in same dir or -o <dir>
+    stream                - Continuous capture with live jitter feedback (no files)
+    generate              - Generate test signals on USRP TX
 """
 
 import warnings
@@ -26,11 +31,27 @@ def cmd_analyze(args):
     from analyze import match_edges, generate_report
     from analyze.stats import compute_periods, compute_period_stats, compute_frequency_skew
     from analyze.report import plot_periods, plot_period_histogram, generate_html_report, plot_pulses
+    import json
 
-    input_path = Path(args.input)
-    if not input_path.exists():
-        print(f"Error: File not found: {input_path}")
+    input_dir = Path(args.directory)
+    if not input_dir.exists():
+        print(f"Error: Directory not found: {input_dir}")
         return 1
+
+    # Look for capture.bin in the directory
+    input_path = input_dir / "capture.bin"
+    if not input_path.exists():
+        print(f"Error: capture.bin not found in {input_dir}")
+        return 1
+
+    # Load metadata if available
+    metadata_file = input_dir / "capture.json"
+    if metadata_file.exists():
+        with open(metadata_file) as f:
+            capture_meta = json.load(f)
+        # Use metadata values as defaults
+        if 'sample_rate' in capture_meta and args.sample_rate == 10e6:
+            args.sample_rate = capture_meta['sample_rate']
 
     print(f"Loading {input_path}...")
     data = np.fromfile(input_path, dtype=np.complex64)
@@ -112,7 +133,7 @@ def cmd_analyze(args):
     print(f"  Frequency skew: {skew_ppm:+.3f} ppm ({skew_ns_per_sec:+.1f} ns/s drift)")
 
     # Generate report
-    output_dir = Path(args.output) if args.output else input_path.parent / f"{input_path.stem}_results"
+    output_dir = Path(args.output) if args.output else input_dir
 
     metadata = {
         'input_file': str(input_path),
@@ -176,8 +197,15 @@ def cmd_analyze(args):
 def cmd_capture(args):
     """Capture data from USRP RX (192.168.10.2 with GPSDO)"""
     from capture.usrp import USRPCapture
+    import json
 
-    print(f"Capturing {args.samples:,.0f} samples to {args.output}...")
+    output_dir = Path(args.directory)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    output_file = output_dir / "capture.bin"
+    metadata_file = output_dir / "capture.json"
+
+    print(f"Capturing {args.samples:,.0f} samples to {output_dir}/")
 
     capture = USRPCapture(
         sample_rate=args.sample_rate,
@@ -185,7 +213,18 @@ def cmd_capture(args):
         gain=args.gain,
     )
 
-    capture.capture(int(args.samples), args.output)
+    capture.capture(int(args.samples), str(output_file))
+
+    # Write metadata
+    metadata = {
+        'sample_rate': args.sample_rate,
+        'samples': int(args.samples),
+        'freq': args.freq,
+        'gain': args.gain,
+    }
+    with open(metadata_file, 'w') as f:
+        json.dump(metadata, f, indent=2)
+
     print("Done.")
     return 0
 
@@ -360,7 +399,7 @@ def cmd_capture_edges(args):
     from edgeio import EdgeFileWriter, write_metadata, EDGE_RISING, EDGE_FALLING
     import time
 
-    output_dir = Path(args.output)
+    output_dir = Path(args.directory)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Compute min_distance from pulse frequency
@@ -488,7 +527,7 @@ def analyze_cfile_streaming(args):
     )
     from analyze.stats import JitterStats, compute_periods, compute_period_stats, compute_frequency_skew
 
-    input_path = Path(args.input)
+    input_path = Path(args.directory)
     sample_rate = args.sample_rate
     pulse_freq = args.pulse_freq
 
@@ -633,7 +672,7 @@ def analyze_cfile_streaming(args):
     print(f"  Frequency skew: {skew_ppm:+.3f} ppm ({skew_ns_per_sec:+.1f} ns/s drift)")
 
     # Output directory
-    output_dir = Path(args.output) if args.output else input_path.parent / f"{input_path.stem}_results"
+    output_dir = Path(args.output) if args.output else input_path
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Save delays
@@ -723,7 +762,7 @@ def analyze_edge_files(args):
     )
     from analyze.stats import JitterStats, compute_periods, compute_period_stats, compute_frequency_skew
 
-    input_dir = Path(args.input)
+    input_dir = Path(args.directory)
 
     # Read metadata
     try:
@@ -1102,7 +1141,7 @@ def analyze_edge_files_v2(args):
     )
     from analyze.stats import JitterStats
 
-    input_dir = Path(args.input)
+    input_dir = Path(args.directory)
 
     # Read metadata
     meta = read_metadata(input_dir)
@@ -1254,7 +1293,7 @@ def analyze_edge_files_v2(args):
 
 def cmd_analyze_edges(args):
     """Analyze edge files or raw .cfile and compute jitter statistics."""
-    input_path = Path(args.input)
+    input_path = Path(args.directory)
 
     if not input_path.exists():
         print(f"Error: Not found: {input_path}")
@@ -1288,8 +1327,8 @@ def main():
 
     # analyze command
     p_analyze = subparsers.add_parser('analyze', help='Analyze captured data file')
-    p_analyze.add_argument('input', help='Input .cfile path')
-    p_analyze.add_argument('-o', '--output', help='Output directory (default: <input>_results/)')
+    p_analyze.add_argument('directory', help='Working directory (containing capture.bin)')
+    p_analyze.add_argument('-o', '--output', help='Output directory (default: same as input)')
     p_analyze.add_argument('-r', '--sample-rate', type=float, default=10e6,
                           help='Sample rate in Hz (default: 10e6)')
     p_analyze.add_argument('-f', '--pulse-freq', type=float, default=2000,
@@ -1309,7 +1348,7 @@ def main():
     # capture command
     p_capture = subparsers.add_parser('capture',
         help='Capture from RX (192.168.10.2 with GPSDO)')
-    p_capture.add_argument('-o', '--output', required=True, help='Output .cfile path')
+    p_capture.add_argument('directory', help='Working directory (outputs capture.bin, capture.json)')
     p_capture.add_argument('-n', '--samples', type=float, default=250e6,
                           help='Number of samples (default: 250e6)')
     p_capture.add_argument('-r', '--sample-rate', type=float, default=10e6,
@@ -1359,8 +1398,8 @@ def main():
     # capture-edges command
     p_capture_edges = subparsers.add_parser('capture-edges',
         help='Capture and detect edges, save to binary files')
-    p_capture_edges.add_argument('-o', '--output', required=True,
-                                 help='Output directory for edge files')
+    p_capture_edges.add_argument('directory',
+                                 help='Working directory for edge files')
     p_capture_edges.add_argument('-d', '--duration', type=float, default=60,
                                  help='Duration in seconds (default: 60)')
     p_capture_edges.add_argument('-r', '--sample-rate', type=float, default=10e6,
@@ -1384,8 +1423,8 @@ def main():
     # analyze-edges command
     p_analyze_edges = subparsers.add_parser('analyze-edges',
         help='Analyze edge files or raw .cfile (streaming, memory-bounded)')
-    p_analyze_edges.add_argument('input', help='Input directory with edge files, or .cfile')
-    p_analyze_edges.add_argument('-o', '--output', help='Output directory (default: <input>_results/)')
+    p_analyze_edges.add_argument('directory', help='Working directory with edge files, or .cfile')
+    p_analyze_edges.add_argument('-o', '--output', help='Output directory (default: same as input)')
     p_analyze_edges.add_argument('--ref-channel', type=int, default=0,
                                  help='Reference channel (default: 0)')
     p_analyze_edges.add_argument('--target-channel', type=int, default=1,
