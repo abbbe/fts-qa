@@ -460,7 +460,7 @@ class StreamingCrossingDetector:
         self._sample_offset = 0
         self._last_rising = -self.min_distance - 1
         self._last_falling = -self.min_distance - 1
-        self._tail = np.empty(0, dtype=np.float32)  # float32 to match complex64.real
+        self._tail = np.empty(0, dtype=np.float64)  # float64 for precision
         self._settled = False
         self._skipped = False
         self._jit_warm = False
@@ -508,7 +508,7 @@ class StreamingCrossingDetector:
                 # Reset state for clean start after skip
                 self._last_rising = -self.min_distance - 1
                 self._last_falling = -self.min_distance - 1
-                self._tail = np.empty(0, dtype=np.float32)
+                self._tail = np.empty(0, dtype=np.float64)
 
         # Phase 2: Wait for signal to settle (optional)
         if not self._settled:
@@ -975,7 +975,7 @@ class StreamingLinregDetector:
         self._sample_offset = 0
         self._last_rising = -self.min_distance - 1
         self._last_falling = -self.min_distance - 1
-        self._tail = np.empty(0, dtype=np.float32)  # float32 to match complex64.real
+        self._tail = np.empty(0, dtype=np.float64)  # float64 for precision
         self._settled = False
         self._skipped = False
         self._jit_warm = False
@@ -1025,7 +1025,7 @@ class StreamingLinregDetector:
                 # Reset state for clean start after skip
                 self._last_rising = -self.min_distance - 1
                 self._last_falling = -self.min_distance - 1
-                self._tail = np.empty(0, dtype=np.float32)
+                self._tail = np.empty(0, dtype=np.float64)
 
         # Phase 2: Wait for signal to settle (optional)
         if not self._settled:

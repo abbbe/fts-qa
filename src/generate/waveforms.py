@@ -103,7 +103,7 @@ def generate_square_pulses(
     duration: float = 1.0,
     phase_shift_ns: float = 0.0,
     jitter_std_ns: float = 0.0,
-    duty_cycle: float = 0.5,
+    duty_cycle: float = 0.05,
     amplitude: float = 0.8,
     rise_time_samples: int = 5,
 ) -> np.ndarray:
@@ -112,6 +112,9 @@ def generate_square_pulses(
 
     More realistic simulation of actual FTS pulse signals. Uses interpolation
     to preserve sub-sample timing precision for phase shifts and jitter.
+
+    Pulses start at half-period offset to ensure clean buffer boundaries for
+    seamless looping. Jitter is clamped to ±10% of period.
 
     Args:
         freq: Pulse frequency in Hz
@@ -134,15 +137,20 @@ def generate_square_pulses(
     phase_shift_samples = phase_shift_ns * 1e-9 * sample_rate
     jitter_std_samples = jitter_std_ns * 1e-9 * sample_rate
 
-    n_pulses = int(duration * freq) + 1
+    # Number of complete pulses that fit (with half-period offset at start)
+    # Half-period offset means last pulse ends at (n-0.5)*period + high_samples
+    # which leaves half-period margin at buffer end for jitter
+    n_pulses = int(duration * freq)
 
-    # Initialize
+    # Initialize buffer
     chan_a = np.zeros(n_samples, dtype=np.float32)
     chan_b = np.zeros(n_samples, dtype=np.float32)
 
-    # Generate jitter
+    # Generate jitter and clamp to ±10% of period
     if jitter_std_samples > 0:
         jitter = np.random.normal(0, jitter_std_samples, n_pulses)
+        max_jitter_samples = 0.1 * period_samples
+        jitter = np.clip(jitter, -max_jitter_samples, max_jitter_samples)
     else:
         jitter = np.zeros(n_pulses)
 
@@ -151,9 +159,9 @@ def generate_square_pulses(
     edge_fine = np.linspace(0, 1, rise_time_samples * oversample).astype(np.float32)
 
     for i in range(n_pulses):
-        # Exact fractional positions (preserve sub-sample precision)
-        exact_a = i * period_samples
-        exact_b = i * period_samples + phase_shift_samples + jitter[i]
+        # Start at half-period offset for clean buffer boundaries
+        exact_a = (i + 0.5) * period_samples
+        exact_b = (i + 0.5) * period_samples + phase_shift_samples + jitter[i]
 
         # Place pulses with sub-sample precision
         _place_pulse_subsample(chan_a, exact_a, high_samples, rise_time_samples,
@@ -199,7 +207,7 @@ def _place_pulse_subsample(
     int_start = int(np.floor(exact_start))
     frac = exact_start - int_start
 
-    if int_start < 0 or int_start + high_samples >= n_samples:
+    if int_start < 0 or int_start + high_samples > n_samples:
         return
 
     # Fractional offset in oversampled space

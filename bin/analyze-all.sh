@@ -16,20 +16,15 @@ FILES=(
     "test2-no-mimo"
     "test3-fts"
     "test4-p250-j250"
-)
-FILES=(
-    "test5-p25-j15"
-    "test5-p-50-j100"
     "test5-p-18-j15"
-)
-FILES=(
-    "test3-fts"
-    "test5-p-18-j15"
+    "test6-p25-j15"
+    "test7-p-50-j100"
 )
 
 # Modes and algorithms
 MODES=("batch" "stream")
-ALGORITHMS=("crossing" "linreg")
+#ALGORITHMS=("crossing" "linreg")
+ALGORITHMS=("crossing")
 
 # Timestamp for comparison report
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)

@@ -1277,8 +1277,8 @@ def main():
     p_capture = subparsers.add_parser('capture',
         help='Capture from RX (192.168.10.2 with GPSDO)')
     p_capture.add_argument('-o', '--output', required=True, help='Output .cfile path')
-    p_capture.add_argument('-n', '--samples', type=float, default=500e6,
-                          help='Number of samples (default: 500e6)')
+    p_capture.add_argument('-n', '--samples', type=float, default=250e6,
+                          help='Number of samples (default: 250e6)')
     p_capture.add_argument('-r', '--sample-rate', type=float, default=10e6,
                           help='Sample rate in Hz (default: 10e6)')
     p_capture.add_argument('-f', '--freq', type=float, default=0,

@@ -57,32 +57,41 @@ python3 src/cli.py generate -h
 
 ```
 # generate until stopped
-python3 src/cli.py generate -p 250 -j 250
+python3 src/cli.py generate -p 500 -j 100
 
 # capture data for 1 minute
-python3 src/cli.py capture-edges -o data/test3-p250-j250 -d 60 -g 6.5
+src/cli.py capture -o data/test10-p+500-j+100 -g 6.5
 
 # analyse the captured data
-python3 src/cli.py analyze-edges -o data/test3-p100-j100
-...
-Jitter Statistics (n=123739)
-  Mean:   +243.439 ns
-  Std:    250.674 ns
-  Min:    -698.678 ns
-  Max:    1001.598 ns
-  P50:    201.620 ns
-  P95:    701.307 ns
-  P99:    801.390 ns
-```
+src/cli.py analyze data/test10-p+500-j+100
+
+Jitter Statistics (n=49800)
+  Mean:   +509.950 ns
+  Std:    100.484 ns
+  Min:    +201.561 ns
+  Max:    +858.598 ns
+  P50:    +511.488 ns
+  P95:    +673.156 ns
+  P99:    +739.401 ns
 
 The results of the edge analysis roughly matches our expectations.
 
 And the same, but roughly matching performance of our system
 
-python3 src/cli.py generate -p -20 -j 15
-python3 src/cli.py capture-edges -o data/test7-p20-j15 -d 60 -g 6.5
+src/cli.py generate -p -18 -j 15
+src/cli.py capture -o data/test11-p-18-j+15 -d 60 -g 6.5
+src/cli.py analyze data/test11-p-18-j+15
 
-XXX TODO
+Jitter Statistics (n=49800)
+  Mean:   -9.145 ns
+  Std:    15.199 ns
+  Min:    -63.203 ns
+  Max:    +45.624 ns
+  P50:    -9.490 ns
+  P95:    +15.515 ns
+  P99:    +25.471 ns
+
+close enough
 
 # 8 FTS - 4h run
 
