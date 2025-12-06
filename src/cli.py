@@ -783,9 +783,11 @@ def analyze_edge_files(args):
     # For period analysis: use streaming stats (compute periods per batch)
     period_stats_a = StreamingStats()
     period_stats_b = StreamingStats()
-    # Sample periods for histogram (reservoir sampling happens in StreamingStats)
+    # Sample periods for plot (subsample to limit memory)
     periods_a_sampled = []
     periods_b_sampled = []
+    edge_times_a_sampled = []  # Track edge times for period plot x-axis
+    edge_times_b_sampled = []
     period_sample_rate = max(1, n_ref // (2 * MAX_PLOT_POINTS))
     # Track last edge time for continuity across batches
     last_ref_time = None
@@ -805,6 +807,9 @@ def analyze_edge_files(args):
         # Buffers for unmatched edges across batches
         ref_buffer = np.array([], dtype=np.float64)
         target_buffer = np.array([], dtype=np.float64)
+
+        # Track matched ref edges to avoid duplicates from buffer overlap
+        matched_ref_times = set()
 
         for ref_batch in ref_iter:
             # Get corresponding target batch
@@ -837,11 +842,22 @@ def analyze_edge_files(args):
                 ref_periods = np.diff(ref_with_prev) / sample_rate
                 for p in ref_periods:
                     period_stats_a.update(p * 1e6)  # Store in microseconds
-                # Sample some periods for histogram
+                # Sample periods for plot (subsample to limit memory)
                 for i, p in enumerate(ref_periods):
-                    if len(periods_a_sampled) < MAX_PLOT_POINTS:
-                        if (total_ref_filtered - len(ref_times_batch) + i) % period_sample_rate == 0:
-                            periods_a_sampled.append(p)
+                    # When last_ref_time exists, ref_periods[0] is cross-boundary period
+                    # with global index (batch_start - 1), and ref_periods[i] for i>=1
+                    # has global index (batch_start + i - 1)
+                    if last_ref_time is not None:
+                        global_idx = total_ref_filtered - len(ref_times_batch) - 1 + i
+                    else:
+                        global_idx = total_ref_filtered - len(ref_times_batch) + i
+                    if global_idx % period_sample_rate == 0:
+                        periods_a_sampled.append(p)
+                        # Track edge time (period goes from edge i to i+1, use edge i+1 time)
+                        if i + 1 < len(ref_with_prev):
+                            edge_times_a_sampled.append(ref_with_prev[i + 1])
+                        else:
+                            edge_times_a_sampled.append(ref_times_batch[-1])
                 last_ref_time = ref_times_batch[-1]
 
             if len(target_times_batch) > 0:
@@ -853,14 +869,27 @@ def analyze_edge_files(args):
                 for p in target_periods:
                     period_stats_b.update(p * 1e6)  # Store in microseconds
                 for i, p in enumerate(target_periods):
-                    if len(periods_b_sampled) < MAX_PLOT_POINTS:
-                        if (total_target_filtered - len(target_times_batch) + i) % period_sample_rate == 0:
-                            periods_b_sampled.append(p)
+                    # When last_target_time exists, target_periods[0] is cross-boundary period
+                    if last_target_time is not None:
+                        global_idx = total_target_filtered - len(target_times_batch) - 1 + i
+                    else:
+                        global_idx = total_target_filtered - len(target_times_batch) + i
+                    if global_idx % period_sample_rate == 0:
+                        periods_b_sampled.append(p)
+                        if i + 1 < len(target_with_prev):
+                            edge_times_b_sampled.append(target_with_prev[i + 1])
+                        else:
+                            edge_times_b_sampled.append(target_times_batch[-1])
                 last_target_time = target_times_batch[-1]
 
             # Match edges
             for result in matcher.match(ref_times, target_times):
                 if not result.rejected:
+                    # Skip if already matched (from buffer overlap)
+                    if result.time_samples in matched_ref_times:
+                        continue
+                    matched_ref_times.add(result.time_samples)
+
                     delay_writer.write(result.time_samples, result.delay_ns)
                     stats.update(result.delay_ns)
 
@@ -896,9 +925,17 @@ def analyze_edge_files(args):
                 for p in target_periods:
                     period_stats_b.update(p * 1e6)
                 for i, p in enumerate(target_periods):
-                    if len(periods_b_sampled) < MAX_PLOT_POINTS:
-                        if (total_target_filtered - len(target_times_batch) + i) % period_sample_rate == 0:
-                            periods_b_sampled.append(p)
+                    # When last_target_time exists, target_periods[0] is cross-boundary period
+                    if last_target_time is not None:
+                        global_idx = total_target_filtered - len(target_times_batch) - 1 + i
+                    else:
+                        global_idx = total_target_filtered - len(target_times_batch) + i
+                    if global_idx % period_sample_rate == 0:
+                        periods_b_sampled.append(p)
+                        if i + 1 < len(target_with_prev):
+                            edge_times_b_sampled.append(target_with_prev[i + 1])
+                        else:
+                            edge_times_b_sampled.append(target_times_batch[-1])
                 last_target_time = target_times_batch[-1]
 
     print(f"  Filtered edges: ref={total_ref_filtered}, target={total_target_filtered}")
@@ -950,14 +987,10 @@ def analyze_edge_files(args):
     print(f"  Channel B: Period: {mean_period_b_us:.3f} ± {period_stats_b.std:.3f} µs ({freq_b:.6f} Hz, {-ppm_error_b:+.1f} ppm)")
     print(f"  Frequency skew: {skew_ppm:+.3f} ppm ({skew_ns_per_sec:+.1f} ns/s)")
 
-    # Generate period plots (using sampled periods)
-    # Note: edge_times arrays need to match period arrays length
-    # Use index-based time axis for simplicity
-    n_periods_a = len(periods_a)
-    n_periods_b = len(periods_b)
-    dummy_edge_times_a = np.arange(n_periods_a) * mean_period_a_us * 1e-6 * sample_rate
-    dummy_edge_times_b = np.arange(n_periods_b) * mean_period_b_us * 1e-6 * sample_rate
-    plot_periods(periods_a, periods_b, sample_rate, dummy_edge_times_a, dummy_edge_times_b,
+    # Generate period plots (using sampled periods with actual edge times)
+    edge_times_a = np.array(edge_times_a_sampled)
+    edge_times_b = np.array(edge_times_b_sampled)
+    plot_periods(periods_a, periods_b, sample_rate, edge_times_a, edge_times_b,
                  output_dir / 'periods.png', pulse_freq)
     plot_period_histogram(periods_a, periods_b, output_dir / 'period_histogram.png', pulse_freq)
 
