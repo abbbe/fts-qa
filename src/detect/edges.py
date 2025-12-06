@@ -320,187 +320,6 @@ def detect_crossings_dual(
     }
 
 
-# Streaming detection with state preservation across buffer boundaries
-
-TAIL_SIZE = 2  # Number of samples to preserve from end of buffer
-
-
-@nb.njit
-def detect_peaks_streaming(
-    x: np.ndarray,
-    last_rising_idx: int,
-    last_falling_idx: int,
-    tail: np.ndarray,
-    sample_offset: int,
-    min_height: float = DEFAULT_MIN_HEIGHT,
-    min_distance: int = DEFAULT_MIN_DISTANCE,
-) -> tuple[np.ndarray, np.ndarray, int, int, np.ndarray]:
-    """
-    Streaming peak detection with state preserved across buffer boundaries.
-
-    Prepends tail samples from previous buffer to handle edges at boundaries.
-    Returns updated state for next buffer.
-
-    Args:
-        x: Current buffer samples (real-valued)
-        last_rising_idx: Global sample index of last detected rising edge
-        last_falling_idx: Global sample index of last detected falling edge
-        tail: Last TAIL_SIZE samples from previous buffer (empty for first call)
-        sample_offset: Global sample offset for this buffer's start
-        min_height: Minimum peak amplitude
-        min_distance: Minimum samples between peaks
-
-    Returns:
-        Tuple of:
-        - rising_times: Global sample times of rising edges (float64)
-        - falling_times: Global sample times of falling edges (float64)
-        - new_last_rising_idx: Updated last rising edge index
-        - new_last_falling_idx: Updated last falling edge index
-        - new_tail: Tail samples to preserve for next call
-    """
-    # Prepend tail from previous buffer if available
-    if len(tail) > 0:
-        x_full = np.concatenate((tail, x))
-        offset_adj = len(tail)
-    else:
-        x_full = x
-        offset_adj = 0
-
-    N = x_full.size
-    if N < 3:
-        new_tail = x[-TAIL_SIZE:] if len(x) >= TAIL_SIZE else x.copy()
-        return (
-            np.empty(0, dtype=np.float64),
-            np.empty(0, dtype=np.float64),
-            last_rising_idx,
-            last_falling_idx,
-            new_tail,
-        )
-
-    rising = []
-    falling = []
-
-    for i in range(1, N - 1):
-        # Global index for this sample
-        global_idx = sample_offset - offset_adj + i
-
-        v = x_full[i]
-        v_prev = x_full[i - 1]
-        v_next = x_full[i + 1]
-
-        # Check for local maximum (falling edge)
-        if v > v_prev and v > v_next and v > min_height:
-            if global_idx - last_falling_idx >= min_distance:
-                delta = _parabolic_vertex(v_prev, v, v_next)
-                falling.append(float(global_idx) + delta)
-                last_falling_idx = global_idx
-
-        # Check for local minimum (rising edge)
-        elif v < v_prev and v < v_next and v < -min_height:
-            if global_idx - last_rising_idx >= min_distance:
-                delta = _parabolic_vertex(v_prev, v, v_next)
-                rising.append(float(global_idx) + delta)
-                last_rising_idx = global_idx
-
-    # Preserve tail for next buffer
-    new_tail = x[-TAIL_SIZE:] if len(x) >= TAIL_SIZE else x.copy()
-
-    return (
-        np.array(rising, dtype=np.float64),
-        np.array(falling, dtype=np.float64),
-        last_rising_idx,
-        last_falling_idx,
-        new_tail,
-    )
-
-
-class StreamingPeakDetector:
-    """
-    Stateful wrapper for streaming peak detection on dual channels.
-
-    Usage:
-        detector = StreamingPeakDetector(min_height=0.5, min_distance=100)
-        for chunk in stream:
-            chan_a, chan_b = chunk.real, chunk.imag
-            edges = detector.process(chan_a, chan_b)
-            # edges contains new edges found in this chunk
-    """
-
-    def __init__(
-        self,
-        min_height: float = DEFAULT_MIN_HEIGHT,
-        min_distance: int = DEFAULT_MIN_DISTANCE,
-    ):
-        self.min_height = min_height
-        self.min_distance = min_distance
-        self.reset()
-
-    def reset(self):
-        """Reset detector state."""
-        self._sample_offset = 0
-        self._last_rising_a = -self.min_distance - 1
-        self._last_falling_a = -self.min_distance - 1
-        self._last_rising_b = -self.min_distance - 1
-        self._last_falling_b = -self.min_distance - 1
-        self._tail_a = np.empty(0, dtype=np.float64)
-        self._tail_b = np.empty(0, dtype=np.float64)
-
-    def process(
-        self,
-        chan_a: np.ndarray,
-        chan_b: np.ndarray,
-    ) -> dict:
-        """
-        Process a chunk of samples and return detected edges.
-
-        Args:
-            chan_a: Channel A samples for this chunk
-            chan_b: Channel B samples for this chunk
-
-        Returns:
-            Dict with rising_a, falling_a, rising_b, falling_b (float64 arrays)
-            Times are global sample indices (not relative to chunk)
-        """
-        # Process channel A
-        rising_a, falling_a, self._last_rising_a, self._last_falling_a, self._tail_a = \
-            detect_peaks_streaming(
-                chan_a,
-                self._last_rising_a,
-                self._last_falling_a,
-                self._tail_a,
-                self._sample_offset,
-                self.min_height,
-                self.min_distance,
-            )
-
-        # Process channel B
-        rising_b, falling_b, self._last_rising_b, self._last_falling_b, self._tail_b = \
-            detect_peaks_streaming(
-                chan_b,
-                self._last_rising_b,
-                self._last_falling_b,
-                self._tail_b,
-                self._sample_offset,
-                self.min_height,
-                self.min_distance,
-            )
-
-        # Update offset for next chunk
-        self._sample_offset += len(chan_a)
-
-        return {
-            'rising_a': rising_a,
-            'falling_a': falling_a,
-            'rising_b': rising_b,
-            'falling_b': falling_b,
-        }
-
-    @property
-    def samples_processed(self) -> int:
-        """Total samples processed so far."""
-        return self._sample_offset
-
-
 # Streaming threshold crossing detection
 
 @nb.njit
@@ -639,9 +458,10 @@ class StreamingCrossingDetector:
         self._sample_offset = 0
         self._last_rising = -self.min_distance - 1
         self._last_falling = -self.min_distance - 1
-        self._tail = np.empty(0, dtype=np.float64)
+        self._tail = np.empty(0, dtype=np.float32)  # float32 to match complex64.real
         self._settled = False
         self._skipped = False
+        self._jit_warm = False
 
     def process(self, x: np.ndarray) -> dict:
         """
@@ -654,11 +474,23 @@ class StreamingCrossingDetector:
             Dict with 'rising' and 'falling' (float64 arrays)
             Times are global sample indices (not relative to chunk)
         """
-        chunk_start = self._sample_offset
         chunk_len = len(x)
 
-        # Phase 1: Skip initial samples
+        # Phase 1: Skip initial samples (but use them for JIT warmup!)
         if not self._skipped:
+            # Run detection to warm up JIT, but discard results
+            if not self._jit_warm:
+                detect_crossings_streaming(
+                    x,
+                    self._last_rising,
+                    self._last_falling,
+                    self._tail,
+                    self._sample_offset,
+                    self.threshold,
+                    self.min_distance,
+                )
+                self._jit_warm = True
+
             if self._sample_offset + chunk_len <= self.skip_samples:
                 # Entire chunk is within skip region
                 self._sample_offset += chunk_len
@@ -671,6 +503,10 @@ class StreamingCrossingDetector:
                     x = x[skip_in_chunk:]
                     self._sample_offset = self.skip_samples
                 self._skipped = True
+                # Reset state for clean start after skip
+                self._last_rising = -self.min_distance - 1
+                self._last_falling = -self.min_distance - 1
+                self._tail = np.empty(0, dtype=np.float32)
 
         # Phase 2: Wait for signal to settle (within reset window)
         if not self._settled:
@@ -706,10 +542,10 @@ class StreamingCrossingDetector:
 
     def _find_settle_point(self, x: np.ndarray) -> int | None:
         """Find first sample within reset window (signal settled)."""
-        for i in range(len(x)):
-            if abs(x[i]) < self.reset_window:
-                return i
-        return None
+        # Use vectorized numpy instead of Python loop for speed
+        mask = np.abs(x) < self.reset_window
+        indices = np.where(mask)[0]
+        return int(indices[0]) if len(indices) > 0 else None
 
     @property
     def samples_processed(self) -> int:
@@ -720,3 +556,525 @@ class StreamingCrossingDetector:
     def is_settled(self) -> bool:
         """Whether the detector has found a settle point and is detecting."""
         return self._settled
+
+
+# =============================================================================
+# Linear Regression Edge Detection
+# =============================================================================
+# More robust than simple threshold crossing - uses multiple points on the
+# rising/falling edge to fit a line and extrapolate the 50% crossing time.
+# This is amplitude-independent and averages out noise.
+
+DEFAULT_PEAK_SEARCH = 15    # Samples to search for peak after trigger
+DEFAULT_LOW_PCT = 0.2       # Lower bound of edge (20% of peak)
+DEFAULT_HIGH_PCT = 0.8      # Upper bound of edge (80% of peak)
+
+
+@nb.njit
+def _linreg_crossing(x_pts: np.ndarray, y_pts: np.ndarray, target_y: float) -> float:
+    """
+    Linear regression on points, return x where y = target_y.
+
+    Uses least squares: y = mx + b, solve for x = (target_y - b) / m
+    """
+    n = len(x_pts)
+    if n < 2:
+        return x_pts[0] if n == 1 else 0.0
+
+    sum_x = 0.0
+    sum_y = 0.0
+    sum_xy = 0.0
+    sum_xx = 0.0
+
+    for i in range(n):
+        sum_x += x_pts[i]
+        sum_y += y_pts[i]
+        sum_xy += x_pts[i] * y_pts[i]
+        sum_xx += x_pts[i] * x_pts[i]
+
+    denom = n * sum_xx - sum_x * sum_x
+    if abs(denom) < 1e-10:
+        return x_pts[n // 2]  # Fallback to middle point
+
+    m = (n * sum_xy - sum_x * sum_y) / denom
+    b = (sum_y - m * sum_x) / n
+
+    if abs(m) < 1e-10:
+        return x_pts[n // 2]  # Fallback if slope is zero
+
+    return (target_y - b) / m
+
+
+@nb.njit
+def detect_edges_linreg(
+    x: np.ndarray,
+    trigger_threshold: float = DEFAULT_THRESHOLD,
+    peak_search: int = DEFAULT_PEAK_SEARCH,
+    low_pct: float = DEFAULT_LOW_PCT,
+    high_pct: float = DEFAULT_HIGH_PCT,
+    min_distance: int = DEFAULT_MIN_DISTANCE,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Detect edges using linear regression on the rising/falling slope.
+
+    Algorithm:
+    1. Trigger on threshold crossing (like before)
+    2. Find peak within peak_search samples
+    3. Collect points between low_pct and high_pct of peak amplitude
+    4. Linear regression to find 50% crossing time
+
+    This is more robust than simple threshold crossing because:
+    - Uses multiple points, averaging out noise
+    - Adaptive to pulse amplitude (uses % of peak, not fixed voltage)
+    - Extrapolates to consistent 50% point
+
+    Args:
+        x: Signal samples (real-valued)
+        trigger_threshold: Threshold for initial edge detection (default 0.4V)
+        peak_search: Samples to search for peak after trigger (default 15)
+        low_pct: Lower bound as fraction of peak (default 0.2)
+        high_pct: Upper bound as fraction of peak (default 0.8)
+        min_distance: Minimum samples between edges (default 100)
+
+    Returns:
+        Tuple of (rising_times, falling_times) as float64 arrays (in samples)
+    """
+    N = x.size
+    if N < peak_search + 2:
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64)
+
+    rising = []   # negative spikes (rising edges in original signal)
+    falling = []  # positive spikes (falling edges in original signal)
+
+    last_rising = -min_distance - 1
+    last_falling = -min_distance - 1
+
+    # Pre-allocate arrays for edge points (max possible points)
+    max_pts = peak_search + 5
+    edge_x = np.empty(max_pts, dtype=np.float64)
+    edge_y = np.empty(max_pts, dtype=np.float64)
+
+    i = 1
+    while i < N - peak_search:
+        v_prev = x[i - 1]
+        v = x[i]
+
+        # Rising edge: crosses negative threshold going down
+        if v_prev > -trigger_threshold and v <= -trigger_threshold:
+            if i - last_rising >= min_distance:
+                # Find peak (minimum) in next peak_search samples
+                search_end = i + peak_search
+                if search_end > N:
+                    search_end = N
+
+                peak_idx = i
+                peak_val = x[i]
+                for j in range(i, search_end):
+                    if x[j] < peak_val:
+                        peak_val = x[j]
+                        peak_idx = j
+
+                # Define levels as fraction of peak
+                level_20 = low_pct * peak_val   # e.g., -0.16 if peak is -0.8
+                level_80 = high_pct * peak_val  # e.g., -0.64 if peak is -0.8
+                level_50 = 0.5 * peak_val
+
+                # Collect points on falling edge between 20-80%
+                # Search backwards from peak
+                n_pts = 0
+                for j in range(peak_idx, max(i - 5, 0) - 1, -1):
+                    val = x[j]
+                    # For negative peak: level_80 <= val <= level_20
+                    # (level_80 is more negative, level_20 is less negative)
+                    if level_80 <= val <= level_20:
+                        edge_x[n_pts] = float(j)
+                        edge_y[n_pts] = val
+                        n_pts += 1
+                        if n_pts >= max_pts:
+                            break
+                    elif val > level_20:
+                        break  # Past the edge (back to baseline)
+
+                if n_pts >= 2:
+                    crossing = _linreg_crossing(edge_x[:n_pts], edge_y[:n_pts], level_50)
+                    rising.append(crossing)
+                    last_rising = i
+                elif n_pts == 1:
+                    # Single point - use it directly
+                    rising.append(edge_x[0])
+                    last_rising = i
+                # else: not enough points, skip this edge
+
+        # Falling edge: crosses positive threshold going up
+        if v_prev < trigger_threshold and v >= trigger_threshold:
+            if i - last_falling >= min_distance:
+                # Find peak (maximum) in next peak_search samples
+                search_end = i + peak_search
+                if search_end > N:
+                    search_end = N
+
+                peak_idx = i
+                peak_val = x[i]
+                for j in range(i, search_end):
+                    if x[j] > peak_val:
+                        peak_val = x[j]
+                        peak_idx = j
+
+                # Define levels as fraction of peak
+                level_20 = low_pct * peak_val   # e.g., 0.16 if peak is 0.8
+                level_80 = high_pct * peak_val  # e.g., 0.64 if peak is 0.8
+                level_50 = 0.5 * peak_val
+
+                # Collect points on rising edge between 20-80%
+                n_pts = 0
+                for j in range(peak_idx, max(i - 5, 0) - 1, -1):
+                    val = x[j]
+                    # For positive peak: level_20 <= val <= level_80
+                    if level_20 <= val <= level_80:
+                        edge_x[n_pts] = float(j)
+                        edge_y[n_pts] = val
+                        n_pts += 1
+                        if n_pts >= max_pts:
+                            break
+                    elif val < level_20:
+                        break  # Past the edge
+
+                if n_pts >= 2:
+                    crossing = _linreg_crossing(edge_x[:n_pts], edge_y[:n_pts], level_50)
+                    falling.append(crossing)
+                    last_falling = i
+                elif n_pts == 1:
+                    falling.append(edge_x[0])
+                    last_falling = i
+
+        i += 1
+
+    return np.array(rising, dtype=np.float64), np.array(falling, dtype=np.float64)
+
+
+def detect_edges_linreg_dual(
+    chan_a: np.ndarray,
+    chan_b: np.ndarray,
+    trigger_threshold: float = DEFAULT_THRESHOLD,
+    peak_search: int = DEFAULT_PEAK_SEARCH,
+    low_pct: float = DEFAULT_LOW_PCT,
+    high_pct: float = DEFAULT_HIGH_PCT,
+    min_distance: int = DEFAULT_MIN_DISTANCE,
+) -> dict:
+    """
+    Detect edges on both channels using linear regression method.
+
+    Args:
+        chan_a: Channel A samples (real-valued)
+        chan_b: Channel B samples (real-valued)
+        trigger_threshold: Threshold for initial edge detection
+        peak_search: Samples to search for peak after trigger
+        low_pct: Lower bound as fraction of peak
+        high_pct: Upper bound as fraction of peak
+        min_distance: Minimum samples between edges
+
+    Returns:
+        Dict with keys: rising_a, falling_a, rising_b, falling_b (float64 arrays)
+    """
+    rising_a, falling_a = detect_edges_linreg(
+        chan_a, trigger_threshold, peak_search, low_pct, high_pct, min_distance
+    )
+    rising_b, falling_b = detect_edges_linreg(
+        chan_b, trigger_threshold, peak_search, low_pct, high_pct, min_distance
+    )
+
+    return {
+        'rising_a': rising_a,
+        'falling_a': falling_a,
+        'rising_b': rising_b,
+        'falling_b': falling_b,
+    }
+
+
+# Streaming version with state preservation
+
+LINREG_TAIL_SIZE = 20  # Need more tail for peak search
+
+
+@nb.njit
+def detect_edges_linreg_streaming(
+    x: np.ndarray,
+    last_rising_idx: int,
+    last_falling_idx: int,
+    tail: np.ndarray,
+    sample_offset: int,
+    trigger_threshold: float = DEFAULT_THRESHOLD,
+    peak_search: int = DEFAULT_PEAK_SEARCH,
+    low_pct: float = DEFAULT_LOW_PCT,
+    high_pct: float = DEFAULT_HIGH_PCT,
+    min_distance: int = DEFAULT_MIN_DISTANCE,
+) -> tuple[np.ndarray, np.ndarray, int, int, np.ndarray]:
+    """
+    Streaming linear regression edge detection.
+
+    Same algorithm as detect_edges_linreg but handles buffer boundaries.
+    Works with float32 input (from complex64.real) - no type conversion needed.
+    """
+    # Prepend tail from previous buffer - both are float32, no conversion
+    if len(tail) > 0:
+        x_full = np.concatenate((tail, x))
+        offset_adj = len(tail)
+    else:
+        x_full = x
+        offset_adj = 0
+
+    N = x_full.size
+    if N < peak_search + 2:
+        new_tail = x[-LINREG_TAIL_SIZE:].copy() if len(x) >= LINREG_TAIL_SIZE else x.copy()
+        return (
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            last_rising_idx,
+            last_falling_idx,
+            new_tail,
+        )
+
+    rising = []
+    falling = []
+
+    max_pts = peak_search + 5
+    edge_x = np.empty(max_pts, dtype=np.float64)
+    edge_y = np.empty(max_pts, dtype=np.float64)
+
+    i = 1
+    while i < N - peak_search:
+        global_idx = sample_offset - offset_adj + i
+
+        v_prev = x_full[i - 1]
+        v = x_full[i]
+
+        # Rising edge
+        if v_prev > -trigger_threshold and v <= -trigger_threshold:
+            if global_idx - last_rising_idx >= min_distance:
+                search_end = min(i + peak_search, N)
+
+                peak_idx = i
+                peak_val = x_full[i]
+                for j in range(i, search_end):
+                    if x_full[j] < peak_val:
+                        peak_val = x_full[j]
+                        peak_idx = j
+
+                level_20 = low_pct * peak_val
+                level_80 = high_pct * peak_val
+                level_50 = 0.5 * peak_val
+
+                n_pts = 0
+                for j in range(peak_idx, max(i - 5, 0) - 1, -1):
+                    val = x_full[j]
+                    if level_80 <= val <= level_20:
+                        edge_x[n_pts] = float(sample_offset - offset_adj + j)
+                        edge_y[n_pts] = val
+                        n_pts += 1
+                        if n_pts >= max_pts:
+                            break
+                    elif val > level_20:
+                        break
+
+                if n_pts >= 2:
+                    crossing = _linreg_crossing(edge_x[:n_pts], edge_y[:n_pts], level_50)
+                    rising.append(crossing)
+                    last_rising_idx = global_idx
+                elif n_pts == 1:
+                    rising.append(edge_x[0])
+                    last_rising_idx = global_idx
+
+        # Falling edge
+        if v_prev < trigger_threshold and v >= trigger_threshold:
+            if global_idx - last_falling_idx >= min_distance:
+                search_end = min(i + peak_search, N)
+
+                peak_idx = i
+                peak_val = x_full[i]
+                for j in range(i, search_end):
+                    if x_full[j] > peak_val:
+                        peak_val = x_full[j]
+                        peak_idx = j
+
+                level_20 = low_pct * peak_val
+                level_80 = high_pct * peak_val
+                level_50 = 0.5 * peak_val
+
+                n_pts = 0
+                for j in range(peak_idx, max(i - 5, 0) - 1, -1):
+                    val = x_full[j]
+                    if level_20 <= val <= level_80:
+                        edge_x[n_pts] = float(sample_offset - offset_adj + j)
+                        edge_y[n_pts] = val
+                        n_pts += 1
+                        if n_pts >= max_pts:
+                            break
+                    elif val < level_20:
+                        break
+
+                if n_pts >= 2:
+                    crossing = _linreg_crossing(edge_x[:n_pts], edge_y[:n_pts], level_50)
+                    falling.append(crossing)
+                    last_falling_idx = global_idx
+                elif n_pts == 1:
+                    falling.append(edge_x[0])
+                    last_falling_idx = global_idx
+
+        i += 1
+
+    # Preserve tail for next buffer - keep as float32
+    new_tail = x[-LINREG_TAIL_SIZE:].copy() if len(x) >= LINREG_TAIL_SIZE else x.copy()
+
+    return (
+        np.array(rising, dtype=np.float64),
+        np.array(falling, dtype=np.float64),
+        last_rising_idx,
+        last_falling_idx,
+        new_tail,
+    )
+
+
+class StreamingLinregDetector:
+    """
+    Stateful wrapper for streaming linear regression edge detection.
+
+    More robust than StreamingCrossingDetector - uses multiple points on
+    each edge to fit a line and find the 50% crossing time.
+
+    Key feature: JIT warmup happens DURING the skip phase, not before.
+    This eliminates startup delay while still allowing signal to settle.
+
+    Usage:
+        detector = StreamingLinregDetector(trigger_threshold=0.4)
+        for chunk in stream:
+            edges = detector.process(chunk)
+            # edges contains {'rising': [...], 'falling': [...]}
+    """
+
+    def __init__(
+        self,
+        trigger_threshold: float = DEFAULT_THRESHOLD,
+        peak_search: int = DEFAULT_PEAK_SEARCH,
+        low_pct: float = DEFAULT_LOW_PCT,
+        high_pct: float = DEFAULT_HIGH_PCT,
+        min_distance: int = DEFAULT_MIN_DISTANCE,
+        skip_samples: int = 1_000_000,
+        reset_window: float = DEFAULT_RESET_WIN,
+    ):
+        self.trigger_threshold = trigger_threshold
+        self.peak_search = peak_search
+        self.low_pct = low_pct
+        self.high_pct = high_pct
+        self.min_distance = min_distance
+        self.skip_samples = skip_samples
+        self.reset_window = reset_window
+        self.reset()
+
+    def reset(self):
+        """Reset detector state."""
+        self._sample_offset = 0
+        self._last_rising = -self.min_distance - 1
+        self._last_falling = -self.min_distance - 1
+        self._tail = np.empty(0, dtype=np.float32)  # float32 to match complex64.real
+        self._settled = False
+        self._skipped = False
+        self._jit_warm = False
+
+    def process(self, x: np.ndarray) -> dict:
+        """
+        Process a chunk of samples and return detected edges.
+
+        Args:
+            x: Signal samples for this chunk (single channel)
+
+        Returns:
+            Dict with 'rising' and 'falling' (float64 arrays)
+            Times are global sample indices
+        """
+        chunk_len = len(x)
+
+        # Phase 1: Skip initial samples (but use them for JIT warmup!)
+        if not self._skipped:
+            # Run detection to warm up JIT, but discard results
+            if not self._jit_warm:
+                # First call compiles Numba - run detection on actual data
+                detect_edges_linreg_streaming(
+                    x,
+                    self._last_rising,
+                    self._last_falling,
+                    self._tail,
+                    self._sample_offset,
+                    self.trigger_threshold,
+                    self.peak_search,
+                    self.low_pct,
+                    self.high_pct,
+                    self.min_distance,
+                )
+                self._jit_warm = True
+
+            if self._sample_offset + chunk_len <= self.skip_samples:
+                self._sample_offset += chunk_len
+                return {'rising': np.array([], dtype=np.float64),
+                        'falling': np.array([], dtype=np.float64)}
+            else:
+                skip_in_chunk = self.skip_samples - self._sample_offset
+                if skip_in_chunk > 0:
+                    x = x[skip_in_chunk:]
+                    self._sample_offset = self.skip_samples
+                self._skipped = True
+                # Reset state for clean start after skip
+                self._last_rising = -self.min_distance - 1
+                self._last_falling = -self.min_distance - 1
+                self._tail = np.empty(0, dtype=np.float32)
+
+        # Phase 2: Wait for signal to settle
+        if not self._settled:
+            settle_idx = self._find_settle_point(x)
+            if settle_idx is None:
+                self._sample_offset += len(x)
+                return {'rising': np.array([], dtype=np.float64),
+                        'falling': np.array([], dtype=np.float64)}
+            x = x[settle_idx:]
+            self._sample_offset += settle_idx
+            self._settled = True
+
+        # Phase 3: Detection
+        rising, falling, self._last_rising, self._last_falling, self._tail = \
+            detect_edges_linreg_streaming(
+                x,
+                self._last_rising,
+                self._last_falling,
+                self._tail,
+                self._sample_offset,
+                self.trigger_threshold,
+                self.peak_search,
+                self.low_pct,
+                self.high_pct,
+                self.min_distance,
+            )
+
+        self._sample_offset += len(x)
+
+        return {
+            'rising': rising,
+            'falling': falling,
+        }
+
+    def _find_settle_point(self, x: np.ndarray) -> int | None:
+        """Find first sample within reset window."""
+        # Use vectorized numpy instead of Python loop for speed
+        mask = np.abs(x) < self.reset_window
+        indices = np.where(mask)[0]
+        return int(indices[0]) if len(indices) > 0 else None
+
+    @property
+    def samples_processed(self) -> int:
+        """Total samples processed so far (including skipped)."""
+        return self._sample_offset
+
+    @property
+    def is_settled(self) -> bool:
+        """Whether the detector has found a settle point and is detecting."""
+        return self._settled
+
+

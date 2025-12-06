@@ -1,8 +1,10 @@
-Here we generate square pulses from another N210, optinally using synced clocks.
-We expect to see a very low jitter when shared clock is used.
+# Perfectly synced pulses
+
+Here we generate square pulses from another N210, with and without synced clocks.
+We expect to see a very low jitter and absolutely no clock skew when shared clock is used.
 We expect to see a noticeable clock skew without shared clock.
 
-## Test (with clock sync)
+## With clock sync
 
 ```bash
 abb@minishuttle:~/fts-qa$ python3 src/cli.py generate 
@@ -82,7 +84,7 @@ Jitter Statistics (n=1800)
 Done. Results saved to data/test6-mimo_results/
 ```
 
-## Test (no clock sync)
+## Without clock sync
 
 ```bash
 abb@minishuttle:~/fts-qa$ python3 src/cli.py generate --no-mimo
@@ -159,6 +161,3 @@ Jitter Statistics (n=1800)
 
 Done. Results saved to data/test6-no-mimo_results/
 ```
-
-## Analysis
-

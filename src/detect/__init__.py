@@ -6,7 +6,11 @@ from .edges import (
     detect_crossings,
     detect_crossings_dual,
     detect_crossings_streaming,
-    StreamingPeakDetector,
     StreamingCrossingDetector,
+    # Linear regression based detection (more robust, for offline analysis)
+    detect_edges_linreg,
+    detect_edges_linreg_dual,
+    detect_edges_linreg_streaming,
+    StreamingLinregDetector,
 )
 from .interpolate import parabolic_refine

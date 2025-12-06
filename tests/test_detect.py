@@ -7,7 +7,7 @@ from pathlib import Path
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from detect.edges import detect_edges, detect_peaks, detect_crossings, StreamingPeakDetector
+from detect.edges import detect_edges, detect_peaks, detect_crossings, StreamingCrossingDetector
 from detect.interpolate import parabolic_refine
 
 
@@ -194,118 +194,92 @@ def test_detect_peaks_min_distance():
     assert len(falling) == 2, f"Expected 2 peaks with min_distance=20, got {len(falling)}"
 
 
-def test_streaming_detector_basic():
-    """Test streaming detector produces same results as batch."""
+def test_streaming_crossing_detector_basic():
+    """Test StreamingCrossingDetector produces same results as batch."""
     np.random.seed(42)
 
-    # Create signal with known pulses - triangular spikes
+    # Create signal with AC-coupled-style pulses
     n = 10000
-    signal_a = np.zeros(n, dtype=np.float64)
-    signal_b = np.zeros(n, dtype=np.float64)
+    signal = np.zeros(n, dtype=np.float64)
 
     pulse_positions = [500, 1500, 2500, 3500, 4500, 5500, 6500, 7500, 8500, 9500]
     for pos in pulse_positions:
         if pos + 60 < n:
-            # Channel A: triangular spikes
-            signal_a[pos] = -0.3
-            signal_a[pos+1] = -0.5
-            signal_a[pos+2] = -0.7
-            signal_a[pos+3] = -0.5
-            signal_a[pos+4] = -0.3
-            signal_a[pos+50] = 0.3
-            signal_a[pos+51] = 0.5
-            signal_a[pos+52] = 0.7
-            signal_a[pos+53] = 0.5
-            signal_a[pos+54] = 0.3
-            # Channel B: slightly delayed triangular spikes
-            signal_b[pos+2] = -0.3
-            signal_b[pos+3] = -0.5
-            signal_b[pos+4] = -0.7
-            signal_b[pos+5] = -0.5
-            signal_b[pos+6] = -0.3
-            signal_b[pos+52] = 0.3
-            signal_b[pos+53] = 0.5
-            signal_b[pos+54] = 0.7
-            signal_b[pos+55] = 0.5
-            signal_b[pos+56] = 0.3
+            # Rising edge (negative spike) - linear ramp
+            signal[pos:pos+5] = np.linspace(0, -0.7, 5)
+            signal[pos+5:pos+10] = np.linspace(-0.7, 0, 5)
+            # Falling edge (positive spike) - linear ramp
+            signal[pos+50:pos+55] = np.linspace(0, 0.7, 5)
+            signal[pos+55:pos+60] = np.linspace(0.7, 0, 5)
 
     # Batch detection
-    rising_a_batch, falling_a_batch = detect_peaks(signal_a, min_height=0.5, min_distance=100)
-    rising_b_batch, falling_b_batch = detect_peaks(signal_b, min_height=0.5, min_distance=100)
+    rising_batch, falling_batch = detect_crossings(signal, threshold=0.4, min_distance=100)
 
-    # Streaming detection (process in chunks)
-    detector = StreamingPeakDetector(min_height=0.5, min_distance=100)
+    # Streaming detection (process in chunks, no skip phase for test)
+    detector = StreamingCrossingDetector(threshold=0.4, min_distance=100, skip_samples=0)
     chunk_size = 1000
-    all_rising_a = []
-    all_falling_a = []
-    all_rising_b = []
-    all_falling_b = []
+    all_rising = []
+    all_falling = []
 
     for i in range(0, n, chunk_size):
-        chunk_a = signal_a[i:i+chunk_size]
-        chunk_b = signal_b[i:i+chunk_size]
-        edges = detector.process(chunk_a, chunk_b)
-        if len(edges['rising_a']) > 0:
-            all_rising_a.append(edges['rising_a'])
-        if len(edges['falling_a']) > 0:
-            all_falling_a.append(edges['falling_a'])
-        if len(edges['rising_b']) > 0:
-            all_rising_b.append(edges['rising_b'])
-        if len(edges['falling_b']) > 0:
-            all_falling_b.append(edges['falling_b'])
+        chunk = signal[i:i+chunk_size]
+        edges = detector.process(chunk)
+        if len(edges['rising']) > 0:
+            all_rising.append(edges['rising'])
+        if len(edges['falling']) > 0:
+            all_falling.append(edges['falling'])
 
-    rising_a_stream = np.concatenate(all_rising_a) if all_rising_a else np.array([])
-    falling_a_stream = np.concatenate(all_falling_a) if all_falling_a else np.array([])
-    rising_b_stream = np.concatenate(all_rising_b) if all_rising_b else np.array([])
-    falling_b_stream = np.concatenate(all_falling_b) if all_falling_b else np.array([])
+    rising_stream = np.concatenate(all_rising) if all_rising else np.array([])
+    falling_stream = np.concatenate(all_falling) if all_falling else np.array([])
 
     # Should have same number of edges
-    assert len(rising_a_stream) == len(rising_a_batch), \
-        f"Streaming rising_a count {len(rising_a_stream)} != batch {len(rising_a_batch)}"
-    assert len(falling_a_stream) == len(falling_a_batch), \
-        f"Streaming falling_a count {len(falling_a_stream)} != batch {len(falling_a_batch)}"
+    assert len(rising_stream) == len(rising_batch), \
+        f"Streaming rising count {len(rising_stream)} != batch {len(rising_batch)}"
+    assert len(falling_stream) == len(falling_batch), \
+        f"Streaming falling count {len(falling_stream)} != batch {len(falling_batch)}"
 
     # Edge times should match closely
-    if len(rising_a_batch) > 0:
-        np.testing.assert_allclose(rising_a_stream, rising_a_batch, atol=0.5,
-            err_msg="Streaming rising_a times don't match batch")
-    if len(falling_a_batch) > 0:
-        np.testing.assert_allclose(falling_a_stream, falling_a_batch, atol=0.5,
-            err_msg="Streaming falling_a times don't match batch")
+    if len(rising_batch) > 0:
+        np.testing.assert_allclose(rising_stream, rising_batch, atol=0.5,
+            err_msg="Streaming rising times don't match batch")
+    if len(falling_batch) > 0:
+        np.testing.assert_allclose(falling_stream, falling_batch, atol=0.5,
+            err_msg="Streaming falling times don't match batch")
 
 
-def test_streaming_detector_boundary():
-    """Test that streaming detector correctly handles edges at chunk boundaries."""
+def test_streaming_crossing_detector_boundary():
+    """Test that StreamingCrossingDetector correctly handles edges at chunk boundaries."""
     n = 200
     signal = np.zeros(n, dtype=np.float64)
 
-    # Put a peak right at the boundary between two chunks (at position 99-101)
-    # When processing in chunks of 100, this peak spans the boundary
-    signal[98:103] = [0.3, 0.6, 0.8, 0.6, 0.3]
+    # Put a crossing right at the boundary between two chunks (at position 98-102)
+    # When processing in chunks of 100, this crossing spans the boundary
+    signal[96:100] = np.linspace(0, 0.7, 4)
+    signal[100:104] = np.linspace(0.7, 0, 4)
 
     # Batch detection
-    _, falling_batch = detect_peaks(signal, min_height=0.5, min_distance=50)
-    assert len(falling_batch) == 1, f"Batch should find 1 peak, got {len(falling_batch)}"
+    _, falling_batch = detect_crossings(signal, threshold=0.4, min_distance=50)
+    assert len(falling_batch) == 1, f"Batch should find 1 crossing, got {len(falling_batch)}"
 
-    # Streaming detection with chunk size that splits the peak
-    detector = StreamingPeakDetector(min_height=0.5, min_distance=50)
-    edges1 = detector.process(signal[:100], np.zeros(100))
-    edges2 = detector.process(signal[100:], np.zeros(100))
+    # Streaming detection with chunk size that splits the crossing
+    detector = StreamingCrossingDetector(threshold=0.4, min_distance=50, skip_samples=0)
+    edges1 = detector.process(signal[:100])
+    edges2 = detector.process(signal[100:])
 
     all_falling = []
-    if len(edges1['falling_a']) > 0:
-        all_falling.append(edges1['falling_a'])
-    if len(edges2['falling_a']) > 0:
-        all_falling.append(edges2['falling_a'])
+    if len(edges1['falling']) > 0:
+        all_falling.append(edges1['falling'])
+    if len(edges2['falling']) > 0:
+        all_falling.append(edges2['falling'])
 
     falling_stream = np.concatenate(all_falling) if all_falling else np.array([])
 
-    # Should find exactly 1 peak, same as batch
-    assert len(falling_stream) == 1, f"Streaming should find 1 peak, got {len(falling_stream)}"
+    # Should find exactly 1 crossing, same as batch
+    assert len(falling_stream) == 1, f"Streaming should find 1 crossing, got {len(falling_stream)}"
 
-    # Peak position should match
+    # Crossing position should match
     np.testing.assert_allclose(falling_stream[0], falling_batch[0], atol=0.5,
-        err_msg=f"Streaming peak at {falling_stream[0]} != batch peak at {falling_batch[0]}")
+        err_msg=f"Streaming crossing at {falling_stream[0]} != batch crossing at {falling_batch[0]}")
 
 
 def test_detect_crossings_basic():
@@ -376,11 +350,11 @@ if __name__ == "__main__":
     test_detect_peaks_min_distance()
     print("test_detect_peaks_min_distance PASSED")
 
-    test_streaming_detector_basic()
-    print("test_streaming_detector_basic PASSED")
+    test_streaming_crossing_detector_basic()
+    print("test_streaming_crossing_detector_basic PASSED")
 
-    test_streaming_detector_boundary()
-    print("test_streaming_detector_boundary PASSED")
+    test_streaming_crossing_detector_boundary()
+    print("test_streaming_crossing_detector_boundary PASSED")
 
     # Threshold crossing tests
     test_detect_crossings_basic()

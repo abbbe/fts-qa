@@ -108,9 +108,10 @@ def generate_square_pulses(
     rise_time_samples: int = 5,
 ) -> np.ndarray:
     """
-    Generate dual-channel square wave pulses.
+    Generate dual-channel square wave pulses with sub-sample timing precision.
 
-    More realistic simulation of actual FTS pulse signals.
+    More realistic simulation of actual FTS pulse signals. Uses interpolation
+    to preserve sub-sample timing precision for phase shifts and jitter.
 
     Args:
         freq: Pulse frequency in Hz
@@ -145,44 +146,107 @@ def generate_square_pulses(
     else:
         jitter = np.zeros(n_pulses)
 
-    # Create edge shape
-    edge = np.linspace(0, 1, rise_time_samples).astype(np.float32)
+    # Create oversampled edge for sub-sample interpolation
+    oversample = 100  # 100x oversampling for ~1% of sample precision
+    edge_fine = np.linspace(0, 1, rise_time_samples * oversample).astype(np.float32)
 
     for i in range(n_pulses):
-        # Channel A pulse start
-        start_a = int(round(i * period_samples))
+        # Exact fractional positions (preserve sub-sample precision)
+        exact_a = i * period_samples
+        exact_b = i * period_samples + phase_shift_samples + jitter[i]
 
-        # Channel B pulse start (with shift and jitter)
-        start_b = int(round(i * period_samples + phase_shift_samples + jitter[i]))
-
-        # Place channel A pulse
-        if start_a >= 0 and start_a + high_samples < n_samples:
-            # Rising edge
-            if start_a + rise_time_samples < n_samples:
-                chan_a[start_a:start_a + rise_time_samples] = edge * amplitude
-            # High portion
-            h_start = start_a + rise_time_samples
-            h_end = start_a + high_samples - rise_time_samples
-            if h_start < n_samples and h_end > h_start:
-                chan_a[h_start:min(h_end, n_samples)] = amplitude
-            # Falling edge
-            f_start = start_a + high_samples - rise_time_samples
-            if f_start >= 0 and f_start + rise_time_samples < n_samples:
-                chan_a[f_start:f_start + rise_time_samples] = edge[::-1] * amplitude
-
-        # Place channel B pulse (same logic)
-        if start_b >= 0 and start_b + high_samples < n_samples:
-            if start_b + rise_time_samples < n_samples:
-                chan_b[start_b:start_b + rise_time_samples] = edge * amplitude
-            h_start = start_b + rise_time_samples
-            h_end = start_b + high_samples - rise_time_samples
-            if h_start < n_samples and h_end > h_start:
-                chan_b[h_start:min(h_end, n_samples)] = amplitude
-            f_start = start_b + high_samples - rise_time_samples
-            if f_start >= 0 and f_start + rise_time_samples < n_samples:
-                chan_b[f_start:f_start + rise_time_samples] = edge[::-1] * amplitude
+        # Place pulses with sub-sample precision
+        _place_pulse_subsample(chan_a, exact_a, high_samples, rise_time_samples,
+                               edge_fine, oversample, amplitude, n_samples)
+        _place_pulse_subsample(chan_b, exact_b, high_samples, rise_time_samples,
+                               edge_fine, oversample, amplitude, n_samples)
 
     return (chan_a + 1j * chan_b).astype(np.complex64)
+
+
+def _place_pulse_subsample(
+    chan: np.ndarray,
+    exact_start: float,
+    high_samples: int,
+    rise_time_samples: int,
+    edge_fine: np.ndarray,
+    oversample: int,
+    amplitude: float,
+    n_samples: int,
+) -> None:
+    """
+    Place a pulse with sub-sample timing precision using interpolation.
+
+    The key insight: for a fractional start position, we interpolate the edge
+    shape so that the threshold crossing occurs at the correct sub-sample time.
+
+    For a linear edge 0->1 over 5 samples:
+    - At frac=0.0: sample 2 is exactly at 0.5 (midpoint)
+    - At frac=0.3: sample 2 should be at 0.5 - 0.3*slope = lower value
+      This makes the 0.5 crossing happen 0.3 samples later
+
+    Args:
+        chan: Output channel array
+        exact_start: Exact fractional start position
+        high_samples: Duration of high portion in samples
+        rise_time_samples: Number of samples for rise/fall edges
+        edge_fine: Oversampled edge shape for interpolation
+        oversample: Oversampling factor (e.g., 100)
+        amplitude: Pulse amplitude
+        n_samples: Total samples in output array
+    """
+    # Integer and fractional parts
+    int_start = int(np.floor(exact_start))
+    frac = exact_start - int_start
+
+    if int_start < 0 or int_start + high_samples >= n_samples:
+        return
+
+    # Fractional offset in oversampled space
+    # frac > 0 means edge should appear LATER, so we're EARLIER in the ramp
+    # We subtract the fractional offset from our position in the edge
+    frac_idx = int(round(frac * oversample))
+
+    # Rising edge with interpolation
+    for j in range(rise_time_samples):
+        idx = int_start + j
+        if 0 <= idx < n_samples:
+            # Position in oversampled edge, shifted back by fractional amount
+            fine_idx = j * oversample - frac_idx
+            if fine_idx < 0:
+                # Before edge starts - output 0
+                chan[idx] = 0
+            elif fine_idx < len(edge_fine):
+                chan[idx] = edge_fine[fine_idx] * amplitude
+            else:
+                # Past the edge - full amplitude
+                chan[idx] = amplitude
+
+    # High portion
+    h_start = int_start + rise_time_samples
+    h_end = int_start + high_samples - rise_time_samples
+    if h_start < n_samples and h_end > h_start:
+        chan[h_start:min(h_end, n_samples)] = amplitude
+
+    # Falling edge with interpolation (mirror of rising)
+    # The falling edge goes from amplitude -> 0
+    # We traverse edge_fine in reverse: at j=0, we want high values; at j=rise_time-1, low values
+    f_start = int_start + high_samples - rise_time_samples
+    for j in range(rise_time_samples):
+        idx = f_start + j
+        if 0 <= idx < n_samples:
+            # For falling edge: position in edge goes from end toward start
+            # j=0 should be near amplitude, j=rise_time-1 should be near 0
+            # edge_fine[499] = 1.0, edge_fine[0] = 0.0
+            fine_idx = (rise_time_samples - 1 - j) * oversample + frac_idx
+            if fine_idx >= len(edge_fine):
+                # Past the edge (still high)
+                chan[idx] = amplitude
+            elif fine_idx >= 0:
+                chan[idx] = edge_fine[fine_idx] * amplitude
+            else:
+                # Before edge_fine[0] = 0 (already low)
+                chan[idx] = 0
 
 
 def simulate_ac_coupled(

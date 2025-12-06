@@ -45,6 +45,7 @@ class USRPCapture:
         )
         self._usrp = None
         self._streamer = None
+        self._overflow_count = 0
 
     def _init_usrp(self):
         """Initialize UHD USRP object."""
@@ -182,13 +183,16 @@ class USRPCapture:
 
                 if metadata.error_code == uhd.types.RXMetadataErrorCode.timeout:
                     continue
+                elif metadata.error_code == uhd.types.RXMetadataErrorCode.overflow:
+                    self._overflow_count += 1
+                    # Continue processing - don't spam console
                 elif metadata.error_code != uhd.types.RXMetadataErrorCode.none:
                     print(f"Warning: RX error: {metadata.error_code}")
                     continue
 
                 samples_received += n
 
-                if not callback(buffer[:n].copy()):
+                if not callback(buffer[:n]):
                     break
 
                 if max_samples and samples_received >= max_samples:
@@ -204,6 +208,120 @@ class USRPCapture:
             # Stop streaming
             stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.stop_cont)
             self._streamer.issue_stream_cmd(stream_cmd)
+
+            # Report overflow count if any
+            if self._overflow_count > 0:
+                print(f"Warning: {self._overflow_count} RX overflows occurred during capture")
+
+    def stream_threaded(
+        self,
+        callback: Callable[[np.ndarray], bool],
+        chunk_samples: int = 100000,
+        duration: Optional[float] = None,
+        queue_depth: int = 200,
+    ) -> None:
+        """
+        Stream samples with callback using dedicated receiver thread.
+
+        This decouples sample reception from processing, preventing overflows
+        when callback processing occasionally takes longer than the chunk duration.
+
+        Args:
+            callback: Called with each chunk. Return False to stop.
+            chunk_samples: Samples per chunk
+            duration: Max duration in seconds (None = until callback returns False)
+            queue_depth: Max chunks to buffer (default: 200 = ~2s at 10ms chunks)
+        """
+        import uhd
+        import time
+        import threading
+        import queue
+
+        self._init_usrp()
+
+        # Shared state
+        data_queue: queue.Queue = queue.Queue(maxsize=queue_depth)
+        stop_event = threading.Event()
+        self._overflow_count = 0
+
+        def receiver_thread():
+            """Continuously receive samples and enqueue them."""
+            buffer = np.zeros(chunk_samples, dtype=np.complex64)
+            metadata = uhd.types.RXMetadata()
+
+            # Start continuous streaming
+            stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
+            stream_cmd.stream_now = True
+            self._streamer.issue_stream_cmd(stream_cmd)
+
+            while not stop_event.is_set():
+                n = self._streamer.recv(buffer, metadata, 0.1)
+
+                if metadata.error_code == uhd.types.RXMetadataErrorCode.overflow:
+                    self._overflow_count += 1
+                elif metadata.error_code == uhd.types.RXMetadataErrorCode.timeout:
+                    continue
+                elif metadata.error_code != uhd.types.RXMetadataErrorCode.none:
+                    continue
+
+                if n > 0:
+                    try:
+                        # Copy buffer since we reuse it
+                        data_queue.put(buffer[:n].copy(), timeout=0.1)
+                    except queue.Full:
+                        self._overflow_count += 1  # Queue full = soft overflow
+
+            # Stop streaming
+            stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.stop_cont)
+            self._streamer.issue_stream_cmd(stream_cmd)
+
+        # Start receiver thread
+        rx_thread = threading.Thread(target=receiver_thread, daemon=True)
+        rx_thread.start()
+
+        # Pre-buffer: wait for queue to fill a bit before starting processing
+        # With simple trigger detection (no linreg in callback), 10 chunks is sufficient
+        prebuffer_chunks = min(10, queue_depth // 10)  # ~100ms at 10ms chunks
+        print(f"Pre-buffering {prebuffer_chunks} chunks (~{prebuffer_chunks * 10}ms)...")
+        prebuffer_start = time.time()
+        while data_queue.qsize() < prebuffer_chunks:
+            time.sleep(0.005)
+            if time.time() - prebuffer_start > 2.0:
+                print(f"  Warning: only got {data_queue.qsize()} chunks after 2s")
+                break
+        print(f"Pre-buffered {data_queue.qsize()} chunks. Streaming...")
+
+        # Process in main thread
+        start_time = time.time()
+        samples_received = 0
+
+        try:
+            while True:
+                try:
+                    chunk = data_queue.get(timeout=0.5)
+                except queue.Empty:
+                    if stop_event.is_set():
+                        break
+                    continue
+
+                samples_received += len(chunk)
+
+                if not callback(chunk):
+                    break
+
+                if duration and (time.time() - start_time) >= duration:
+                    break
+
+        except KeyboardInterrupt:
+            print("\nStopping...")
+
+        finally:
+            stop_event.set()
+            rx_thread.join(timeout=1.0)
+
+            # Report overflow count if any
+            if self._overflow_count > 0:
+                print(f"Warning: {self._overflow_count} overflows occurred during capture")
 
     def close(self):
         """Release USRP resources."""
