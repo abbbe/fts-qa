@@ -425,9 +425,9 @@ def cmd_capture_edges(args):
     def process_chunk(data):
         nonlocal last_report_time
 
-        # Extract channels from complex data
-        chan_a = data.real
-        chan_b = data.imag
+        # Extract channels from complex data (float64 for edge detector precision)
+        chan_a = data.real.astype(np.float64)
+        chan_b = data.imag.astype(np.float64)
 
         # Detect edges (returns dict with 'rising' and 'falling' arrays)
         edges_a = detector_a.process(chan_a)
