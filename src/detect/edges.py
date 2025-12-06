@@ -355,17 +355,20 @@ def detect_crossings_streaming(
         - new_last_falling_idx: Updated last falling edge index
         - new_tail: Tail sample to preserve for next call
     """
+    # Ensure x is float64 for consistent precision
+    x64 = x.astype(np.float64)
+
     # Prepend tail from previous buffer if available
     if len(tail) > 0:
-        x_full = np.concatenate((tail, x))
+        x_full = np.concatenate((tail, x64))
         offset_adj = len(tail)
     else:
-        x_full = x
+        x_full = x64
         offset_adj = 0
 
     N = x_full.size
     if N < 2:
-        new_tail = x[-1:] if len(x) >= 1 else x.copy()
+        new_tail = x64[-1:] if len(x64) >= 1 else x64.copy()
         return (
             np.empty(0, dtype=np.float64),
             np.empty(0, dtype=np.float64),
@@ -411,8 +414,8 @@ def detect_crossings_streaming(
                 falling.append(crossing)
                 last_falling_idx = global_idx
 
-    # Preserve last sample for next buffer
-    new_tail = x[-1:].copy()
+    # Preserve last sample for next buffer (use float64 for consistency)
+    new_tail = x64[-1:].copy()
 
     return (
         np.array(rising, dtype=np.float64),

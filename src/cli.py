@@ -305,6 +305,7 @@ def cmd_stream(args):
                           f"{len(delays)} edges, "
                           f"mean={stats.mean_ns:+.1f}ns, "
                           f"std={stats.std_ns:.1f}ns, "
+                          f"min={stats.min_ns:.1f}ns, "
                           f"max={stats.max_ns:.1f}ns")
                 else:
                     print(f"[{elapsed:5.1f}s] {samples/1e6:.1f}M samples, "

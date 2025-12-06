@@ -32,9 +32,6 @@ class JitterStats:
             f"  P95:    {self.p95_ns:+.3f} ns",
             f"  P99:    {self.p99_ns:+.3f} ns",
         ]
-        if self.phase_mean_deg is not None:
-            lines.append(f"  Phase mean: {self.phase_mean_deg:+.4f}°")
-            lines.append(f"  Phase std:  {self.phase_std_deg:.4f}°")
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
