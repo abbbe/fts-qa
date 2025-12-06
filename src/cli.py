@@ -655,9 +655,9 @@ def analyze_cfile_streaming(args):
     print(f"  Std:    {stats.std:.3f} ns")
     print(f"  Min:    {stats.min:.3f} ns")
     print(f"  Max:    {stats.max:.3f} ns")
-    print(f"  P50:    {stats.percentile(50):.3f} ns")
-    print(f"  P95:    {stats.percentile(95):.3f} ns")
-    print(f"  P99:    {stats.percentile(99):.3f} ns")
+    print(f"  P50:    ±{stats.percentile(50):.3f} ns")
+    print(f"  P95:    ±{stats.percentile(95):.3f} ns")
+    print(f"  P99:    ±{stats.percentile(99):.3f} ns")
 
     # Period analysis
     print("\nPeriod analysis...")
@@ -997,9 +997,9 @@ def analyze_edge_files(args):
     print(f"  Std:    {stats.std:.3f} ns")
     print(f"  Min:    {stats.min:.3f} ns")
     print(f"  Max:    {stats.max:.3f} ns")
-    print(f"  P50:    {stats.percentile(50):.3f} ns")
-    print(f"  P95:    {stats.percentile(95):.3f} ns")
-    print(f"  P99:    {stats.percentile(99):.3f} ns")
+    print(f"  P50:    ±{stats.percentile(50):.3f} ns")
+    print(f"  P95:    ±{stats.percentile(95):.3f} ns")
+    print(f"  P99:    ±{stats.percentile(99):.3f} ns")
 
     print(f"\nSaved {stats.count} delays to {delay_file}")
 
@@ -1246,9 +1246,9 @@ def analyze_edge_files_v2(args):
     print(f"  Std:    {stats.std:.3f} ns")
     print(f"  Min:    {stats.min:.3f} ns")
     print(f"  Max:    {stats.max:.3f} ns")
-    print(f"  P50:    {stats.percentile(50):.3f} ns")
-    print(f"  P95:    {stats.percentile(95):.3f} ns")
-    print(f"  P99:    {stats.percentile(99):.3f} ns")
+    print(f"  P50:    ±{stats.percentile(50):.3f} ns")
+    print(f"  P95:    ±{stats.percentile(95):.3f} ns")
+    print(f"  P99:    ±{stats.percentile(99):.3f} ns")
 
     print(f"\nSaved {stats.count} delays to {delay_file}")
 

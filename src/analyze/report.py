@@ -543,9 +543,9 @@ def generate_html_report(
             <div class="stat-row"><span class="stat-label">Std Dev</span><span class="stat-value">{jitter_stats.std_ns:.3f} ns</span></div>
             <div class="stat-row"><span class="stat-label">Min</span><span class="stat-value">{jitter_stats.min_ns:+.3f} ns</span></div>
             <div class="stat-row"><span class="stat-label">Max</span><span class="stat-value">{jitter_stats.max_ns:+.3f} ns</span></div>
-            <div class="stat-row"><span class="stat-label">P50 (Median)</span><span class="stat-value">{jitter_stats.p50_ns:+.3f} ns</span></div>
-            <div class="stat-row"><span class="stat-label">P95</span><span class="stat-value">{jitter_stats.p95_ns:+.3f} ns</span></div>
-            <div class="stat-row"><span class="stat-label">P99</span><span class="stat-value">{jitter_stats.p99_ns:+.3f} ns</span></div>
+            <div class="stat-row"><span class="stat-label">P50</span><span class="stat-value">±{jitter_stats.p50_ns:.3f} ns</span></div>
+            <div class="stat-row"><span class="stat-label">P95</span><span class="stat-value">±{jitter_stats.p95_ns:.3f} ns</span></div>
+            <div class="stat-row"><span class="stat-label">P99</span><span class="stat-value">±{jitter_stats.p99_ns:.3f} ns</span></div>
 '''
 
     if jitter_stats.phase_mean_deg is not None:

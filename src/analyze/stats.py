@@ -28,9 +28,9 @@ class JitterStats:
             f"  Std:    {self.std_ns:.3f} ns",
             f"  Min:    {self.min_ns:+.3f} ns",
             f"  Max:    {self.max_ns:+.3f} ns",
-            f"  P50:    {self.p50_ns:+.3f} ns",
-            f"  P95:    {self.p95_ns:+.3f} ns",
-            f"  P99:    {self.p99_ns:+.3f} ns",
+            f"  P50:    ±{self.p50_ns:.3f} ns",
+            f"  P95:    ±{self.p95_ns:.3f} ns",
+            f"  P99:    ±{self.p99_ns:.3f} ns",
         ]
         return "\n".join(lines)
 
@@ -65,6 +65,10 @@ def compute_stats(
         JitterStats dataclass with all statistics
     """
     delays_ns = delays_seconds * 1e9
+    mean_ns = float(np.mean(delays_ns))
+
+    # Compute percentiles on absolute deviation from mean (true jitter)
+    deviation_ns = np.abs(delays_ns - mean_ns)
 
     phase_mean = None
     phase_std = None
@@ -75,13 +79,13 @@ def compute_stats(
 
     return JitterStats(
         count=len(delays_ns),
-        mean_ns=float(np.mean(delays_ns)),
+        mean_ns=mean_ns,
         std_ns=float(np.std(delays_ns)),
         min_ns=float(np.min(delays_ns)),
         max_ns=float(np.max(delays_ns)),
-        p50_ns=float(np.percentile(delays_ns, 50)),
-        p95_ns=float(np.percentile(delays_ns, 95)),
-        p99_ns=float(np.percentile(delays_ns, 99)),
+        p50_ns=float(np.percentile(deviation_ns, 50)),
+        p95_ns=float(np.percentile(deviation_ns, 95)),
+        p99_ns=float(np.percentile(deviation_ns, 99)),
         phase_mean_deg=phase_mean,
         phase_std_deg=phase_std,
     )

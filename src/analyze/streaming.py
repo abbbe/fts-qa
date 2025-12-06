@@ -217,20 +217,25 @@ class StreamingStats:
 
     def percentile(self, p: float) -> float:
         """
-        Approximate percentile from reservoir.
+        Approximate percentile of absolute deviation from mean.
+
+        This measures jitter as deviation from the mean offset,
+        which is the standard definition of timing jitter.
 
         Args:
             p: Percentile (0-100)
 
         Returns:
-            Approximate percentile value
+            Approximate percentile of |value - mean|
         """
         if len(self._reservoir) == 0:
             return 0.0
-        sorted_reservoir = sorted(self._reservoir)
-        idx = int(len(sorted_reservoir) * p / 100.0)
-        idx = min(idx, len(sorted_reservoir) - 1)
-        return sorted_reservoir[idx]
+        # Compute absolute deviation from mean
+        deviations = [abs(v - self._mean) for v in self._reservoir]
+        sorted_deviations = sorted(deviations)
+        idx = int(len(sorted_deviations) * p / 100.0)
+        idx = min(idx, len(sorted_deviations) - 1)
+        return sorted_deviations[idx]
 
     def summary(self) -> dict:
         """Get summary statistics as dictionary."""
