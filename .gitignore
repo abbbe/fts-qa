@@ -5,5 +5,4 @@ misc
 **/.ipynb_checkpoints
 capture_dir
 data
-data-
-results/
+data-*
