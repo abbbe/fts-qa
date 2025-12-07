@@ -13,7 +13,7 @@ echo "Configuring kernel parameters for UHD/USRP..."
 
 # Network buffer sizes (fixes UDP send/recv buffer warnings)
 sysctl -w net.core.wmem_max=2500000
-sysctl -w net.core.rmem_max=2500000
+sysctl -w net.core.rmem_max=50000000
 
 # Make persistent
 cat > /etc/sysctl.d/99-usrp.conf << 'EOF'
