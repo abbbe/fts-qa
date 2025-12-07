@@ -592,19 +592,19 @@ def generate_html_report(
 '''
 
     # Embed plots
-    histogram_data = embed_image('histogram.png')
-    if histogram_data:
-        html += f'''        <div class="plot-container">
-            <h3>Delay Distribution</h3>
-            <img src="{histogram_data}" alt="Delay Histogram">
-        </div>
-'''
-
     timeseries_data = embed_image('timeseries.png')
     if timeseries_data:
         html += f'''        <div class="plot-container">
             <h3>Delay vs Time</h3>
             <img src="{timeseries_data}" alt="Delay Timeseries">
+        </div>
+'''
+
+    histogram_data = embed_image('histogram.png')
+    if histogram_data:
+        html += f'''        <div class="plot-container">
+            <h3>Delay Distribution</h3>
+            <img src="{histogram_data}" alt="Delay Histogram">
         </div>
 '''
 
