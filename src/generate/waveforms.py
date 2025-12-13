@@ -105,7 +105,7 @@ def generate_square_pulses(
     jitter_std_ns: float = 0.0,
     duty_cycle: float = 0.05,
     amplitude: float = 0.8,
-    rise_time_samples: int = 5,
+    rise_time_samples: int = 1,
 ) -> np.ndarray:
     """
     Generate dual-channel square wave pulses with sub-sample timing precision.
